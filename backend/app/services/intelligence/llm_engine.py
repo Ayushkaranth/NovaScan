@@ -79,13 +79,16 @@ async def generate_insight(system_instruction: str, user_content: str, custom_ap
                 "stream": False,
                 "format": "json"
             }
-            res = await client.post("http://localhost:11434/api/generate", json=payload)
+            from app.core.config import settings
+            ollama_url = (settings.OLLAMA_BASE_URL or "http://localhost:11434").rstrip("/")
+            payload["model"] = settings.OLLAMA_MODEL or "llama3"
+            res = await client.post(f"{ollama_url}/api/generate", json=payload)
             res_data = res.json()
             return json.loads(res_data["response"])
 
     raise ValueError(f"Unsupported LLM provider: {provider}")
 
-async def analyze_code(diff: str, pr_details: dict, custom_api_key: Optional[str] = None, provider: str = "gemini"):
+async def analyze_code(diff: str, pr_details: dict, custom_api_key: Optional[str] = None, provider: str = "gemini", scanner_context: str = ""):
     """
     Analyzes code diff for technical risks using dynamic BYOK key or free fallback.
     """
@@ -102,6 +105,8 @@ async def analyze_code(diff: str, pr_details: dict, custom_api_key: Optional[str
     PR Title: {pr_details.get('title')}
     PR Description: {pr_details.get('body')}
     
+    {scanner_context}
+
     Code Diff:
     {diff[:15000]}
 

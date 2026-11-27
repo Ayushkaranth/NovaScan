@@ -1,0 +1,7 @@
+apiVersion: v2
+name: novascan
+description: Self-hosted NovaScan (AI PR risk review + compliance evidence) for your own cluster or VPC
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords: [security, code-review, soc2, iso27001, github]

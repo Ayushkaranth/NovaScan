@@ -44,6 +44,31 @@ NovaScan solves this by correlating **GitHub code diffs**, **Google Meet transcr
 
 ## 🚀 Key Features
 
+### 🔎 Deterministic Scanners Under the AI
+- Every PR diff is scanned **in memory** before the LLM sees it: gitleaks-style **secret detection** (`app/services/scanners/secrets.py`), Semgrep-style **static rules** for Python and JS/TS (`sast.py`), and **dependency CVE checks** against OSV.dev for PyPI, npm and Go (`dependencies.py`).
+- Findings go into the prompt as ground truth and set a **minimum score**: a committed secret or critical CVE scores at least 9, whatever the model says. Static rules alone are capped at 6, so pattern matches never block a merge by themselves.
+- Set `OSV_ENABLED=false` for air-gapped installs. Code snippets are never stored; only rule, file and line are kept.
+
+### 🚦 Merge Gate via GitHub Checks
+- NovaScan posts a **"NovaScan Risk Review"** check on every PR, with inline annotations for each finding. A PR scoring at or above the project threshold (default 7) fails the check. Make the check *required* in branch protection to block the merge.
+- Requires the GitHub App permission **Checks: Read & write** and the **Check run** event. Without that permission NovaScan still works; it just skips the check.
+- On merge, NovaScan records **who approved the PR** as change-management evidence.
+
+### 🎯 Feedback Loop & Precision
+- Developers mark alerts **Useful** or **False positive** from the check itself, from Slack buttons, or from the Risk Feed. A false positive turns the check neutral, which unblocks the merge, and the override is written to the audit trail.
+- `GET /api/v1/risks/metrics/precision` reports useful ÷ (useful + false positive) per week and the noisiest rules.
+- Slack interactions are verified with `SLACK_SIGNING_SECRET`. Unsigned feedback is rejected.
+
+### 📑 SOC 2 / ISO 27001 Evidence Export
+- `/dashboard/compliance` and `GET /api/v1/compliance/export?format=csv|pdf` produce an auditor-ready evidence log. Each PR is mapped to SOC 2 CC8.1, CC7.1–7.3 and CC6.1, and to ISO 27001:2022 A.8.32, A.8.28, A.8.29, A.8.8, A.5.17 and A.5.25.
+- The log flags **exceptions**: merged without approval, merged with a failing check, high risk with no ticket, and failed analysis.
+
+### ☸️ Self-Hosted / VPC (Helm)
+- `deploy/helm/novascan` installs the backend, frontend, ingress, and optionally MongoDB, Redis and **Ollama** (a self-hosted LLM, so code never leaves your network).
+- `helm install novascan deploy/helm/novascan --set secrets.existingSecret=novascan-secrets --set ollama.enabled=true --set config.osvEnabled=false`
+
+See [`docs/go-to-market.md`](docs/go-to-market.md) for positioning and the GitHub Marketplace listing.
+
 ### Team-Based Daily Standups
 - Organization admins and HR create teams and assign a manager plus employees. Managers and employees belong to one team; admins and HR may participate across teams.
 - Team managers, admins, and HR can connect a Google Calendar account, create a recurring standup with a Google Meet link, and invite the team roster.

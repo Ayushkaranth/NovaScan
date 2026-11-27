@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Body
 from typing import List, Optional
 from bson import ObjectId
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.models.user import User
 from app.api.v1.endpoints.auth import get_current_user
@@ -228,6 +228,10 @@ class ProjectSettingsUpdate(BaseModel):
     jira_api_token: Optional[str] = None
     notion_token: Optional[str] = None
     notion_database_id: Optional[str] = None
+    # GitHub Checks merge gate: a PR whose risk score is >= threshold fails
+    # the "NovaScan Risk Review" check (make it required in branch protection).
+    merge_gate_enabled: Optional[bool] = None
+    merge_block_threshold: Optional[int] = Field(default=None, ge=1, le=10)
 
 @router.put("/{project_id}/settings")
 async def update_project_settings(

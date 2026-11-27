@@ -23,7 +23,7 @@ export default function HeroSection() {
                 >
                     <Badge variant="outline" className="mb-6 py-1.5 px-4 backdrop-blur-sm bg-background/50 border-primary/20 hover:bg-muted/50 transition-colors cursor-pointer">
                         <span className="mr-2 text-primary">✨</span>
-                        <span className="font-medium">NovaScan Engine v2.0 is now live</span>
+                        <span className="font-medium">Built for startups heading into SOC 2</span>
                         <ArrowRight className="ml-2 w-3 h-3 text-muted-foreground" />
                     </Badge>
                 </motion.div>
@@ -35,11 +35,10 @@ export default function HeroSection() {
                     transition={{ duration: 0.5, delay: 0.1 }}
                     className="text-5xl md:text-7xl lg:text-8xl font-bold tracking-tight text-foreground max-w-5xl mb-8"
                 >
-                    The Automated <br className="hidden md:block" />
+                    Your AppSec team, <br className="hidden md:block" />
                     <span className="text-transparent bg-clip-text bg-gradient-to-br from-foreground to-foreground/70">
-                        Nervous System
-                    </span>{" "}
-                    for Engineering.
+                        before you can hire one.
+                    </span>
                 </motion.h1>
 
                 {/* Subheading */}
@@ -49,7 +48,7 @@ export default function HeroSection() {
                     transition={{ duration: 0.5, delay: 0.2 }}
                     className="text-lg md:text-xl text-muted-foreground max-w-2xl mb-10 leading-relaxed"
                 >
-                    NovaScan connects <strong>GitHub, Jira, and Slack</strong> to predict blockers, detect scope creep, and automate documentation. Don't let risks merge.
+                    AI pull-request risk review backed by <strong>secret, static-analysis and CVE scans</strong>, a GitHub check that blocks risky merges, and an <strong>auditor-ready evidence trail</strong> for SOC 2 and ISO 27001. Made for engineering teams of 10–50.
                 </motion.p>
 
                 {/* CTAs */}

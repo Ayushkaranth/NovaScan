@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Request, BackgroundTasks
+from fastapi import APIRouter, Request, BackgroundTasks, HTTPException
+import time
 import json
 import os
 import logging
@@ -19,6 +20,9 @@ from app.core.config import settings
 from app.core.crypto import decrypt_key
 from app.services.integration.oauth_token_manager import oauth_token_manager
 from app.services.integration.github_app import github_app_configured
+from app.services.integration import github_checks
+from app.services.scanners.engine import run_deterministic_scanners, apply_score_floor, findings_prompt_block
+from app.services.feedback import record_feedback, scan_id_query
 from slack_sdk import WebClient
 
 # Load Environment Variables
@@ -96,14 +100,16 @@ async def get_org_credentials(org_id: str, repo_full_name: str = None, project_i
             "notion_database_id": oauth_credentials.get("notion_database_id") if oauth_credentials.get("notion_oauth_connected") else settings_data.get("notion_database_id"),
             "notion_parent_page_id": oauth_credentials.get("notion_parent_page_id") or settings_data.get("notion_parent_page_id"),
             "notion_parent_page_name": oauth_credentials.get("notion_parent_page_name"),
-            "notion_parent_page_url": oauth_credentials.get("notion_parent_page_url")
+            "notion_parent_page_url": oauth_credentials.get("notion_parent_page_url"),
+            "merge_gate_enabled": settings_data.get("merge_gate_enabled", True),
+            "merge_block_threshold": int(settings_data.get("merge_block_threshold") or settings.DEFAULT_MERGE_BLOCK_THRESHOLD),
         }
     except Exception as e:
         logger.error(f"❌ Error fetching credentials: {e}")
         return None
 
 # --- HELPER: SAVE SCAN TO DB (FIXED) ---
-async def save_scan_to_db(org_id, repo, pr_id, risk_data, pr_url, pr_title="Untitled", pr_author="Unknown", project_id=None):
+async def save_scan_to_db(org_id, repo, pr_id, risk_data, pr_url, pr_title="Untitled", pr_author="Unknown", project_id=None, head_sha=None):
     try:
         db = get_database()
         collection = db.get_collection("scans")
@@ -119,7 +125,17 @@ async def save_scan_to_db(org_id, repo, pr_id, risk_data, pr_url, pr_title="Unti
             "is_risky": risk_data.get("is_risky", False),
             "summary": risk_data.get("reason", "No summary"),
             "timestamp": datetime.utcnow(),
-            "pr_url": pr_url
+            "pr_url": pr_url,
+            "head_sha": head_sha,
+            # Analysis metadata only; no source code is persisted (ZDR).
+            "action_needed": risk_data.get("action_needed"),
+            "recommendations": risk_data.get("recommendations") or [],
+            "impact": risk_data.get("impact"),
+            "affected_areas": risk_data.get("affected_areas") or [],
+            "llm_risk_score": risk_data.get("llm_risk_score"),
+            "score_source": risk_data.get("score_source", "llm"),
+            "scanner_findings": risk_data.get("scanner_findings") or [],
+            "scanner_counts": risk_data.get("scanner_counts") or {},
         }
         result = await collection.insert_one(scan_record)
         logger.info("Scan saved: %s by %s", pr_title, pr_author)
@@ -155,6 +171,24 @@ async def _fetch_pull_request_diff(token: str, repo_full_name: str, pr_number: i
             if patch:
                 patches.append(f"### {item.get('filename', 'changed file')}\n{patch}")
         return "\n\n".join(patches)
+
+
+async def analyze_pull_request(diff_text: str, title: str, body: str, org_id: str) -> dict:
+    """Deterministic scanners first, then the LLM with scanner findings as evidence."""
+    if not diff_text.strip():
+        return _diff_unavailable_result()
+    scan = {"findings": [], "counts": {}, "score_floor": 0, "total": 0}
+    if settings.SCANNERS_ENABLED:
+        try:
+            scan = await run_deterministic_scanners(diff_text, include_dependencies=settings.OSV_ENABLED)
+        except Exception:
+            logger.exception("Deterministic scanners failed; continuing with AI analysis only")
+    ai_key, ai_provider = await _organization_ai_config(org_id)
+    analysis = await analyze_code(
+        diff_text, {"title": title, "body": body}, custom_api_key=ai_key, provider=ai_provider,
+        scanner_context=findings_prompt_block(scan),
+    )
+    return apply_score_floor(analysis, scan)
 
 
 def _diff_unavailable_result() -> dict:
@@ -199,11 +233,13 @@ async def handle_github_app_webhook(request: Request):
     signature = request.headers.get("X-Hub-Signature-256", "")
     expected = "sha256=" + hmac.new(webhook_secret.encode(), body, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(signature, expected):
-        from fastapi import HTTPException
         raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
-    if request.headers.get("X-GitHub-Event") != "pull_request":
-        return {"status": "ignored"}
+    event_type = request.headers.get("X-GitHub-Event")
     payload = json.loads(body)
+    if event_type == "marketplace_purchase":
+        return await _record_marketplace_purchase(payload)
+    if event_type not in ("pull_request", "check_run"):
+        return {"status": "ignored"}
     installation_id = str((payload.get("installation") or {}).get("id") or "")
     repo = payload.get("repository") or {}
     repo_name, repo_id = repo.get("full_name") or "", str(repo.get("id") or "")
@@ -217,8 +253,10 @@ async def handle_github_app_webhook(request: Request):
     }).to_list(100)
     for connection in matches:
         if (connection.get("repository_full_name") or "").casefold() == repo_name.casefold():
+            if event_type == "check_run":
+                return await _process_check_run_action(str(connection["org_id"]), connection, payload)
             return await _process_github_app_event(
-                str(connection["org_id"]), str(connection["project_id"]), payload
+                str(connection["org_id"]), str(connection["project_id"]), payload, connection
             )
     return {"status": "ignored", "message": "Repository is not linked to a NovaScan project"}
 
@@ -269,9 +307,8 @@ async def handle_github_webhook(org_id: str, request: Request, project_id: Optio
                     else:
                         logger.error(f"❌ Failed to fetch diff: {resp.status_code}")
 
-            # 3. AI Analysis
-            ai_key, ai_provider = await _organization_ai_config(org_id)
-            risk_analysis = await analyze_code(diff_text, {"title": title, "body": body}, custom_api_key=ai_key, provider=ai_provider) if diff_text.strip() else _diff_unavailable_result()
+            # 3. Deterministic scanners + AI analysis
+            risk_analysis = await analyze_pull_request(diff_text, title, body, org_id)
             
             # 4. Save to DB (Passing Title/Author)
             scan_id = await save_scan_to_db(
@@ -279,6 +316,7 @@ async def handle_github_webhook(org_id: str, request: Request, project_id: Optio
                 pr_title=title, 
                 pr_author=user_login,
                 project_id=creds.get("project_id"),
+                head_sha=(pr.get("head") or {}).get("sha"),
             )
 
             # 5. Trigger Dispatch
@@ -289,6 +327,7 @@ async def handle_github_webhook(org_id: str, request: Request, project_id: Optio
                 "repo": repo_full_name,
                 "pr_id": pr_number,
                 "author": user_login,
+                "scan_id": str(scan_id) if scan_id else None,
             }
             deliveries = await dispatch_notifications(creds, risk_analysis, event_data, org_id)
             if scan_id and deliveries:
@@ -300,10 +339,13 @@ async def handle_github_webhook(org_id: str, request: Request, project_id: Optio
         logger.error(f"❌ Error in webhook: {e}")
         return {"status": "error", "message": str(e)}
 
-async def _process_github_app_event(org_id: str, project_id: str, payload: dict):
-    if payload.get("action") not in ("opened", "synchronize", "reopened"):
-        return {"status": "ignored"}
+async def _process_github_app_event(org_id: str, project_id: str, payload: dict, connection: Optional[dict] = None):
+    action = payload.get("action")
     pr = payload.get("pull_request") or {}
+    if action == "closed" and pr.get("merged"):
+        return await _record_merge_evidence(org_id, project_id, payload)
+    if action not in ("opened", "synchronize", "reopened"):
+        return {"status": "ignored"}
     repo_name = (payload.get("repository") or {}).get("full_name")
     if not (pr.get("number") and repo_name):
         return {"status": "skipped", "message": "Missing pull request or repository"}
@@ -313,16 +355,142 @@ async def _process_github_app_event(org_id: str, project_id: str, payload: dict)
     diff_text = await _fetch_pull_request_diff(
         creds["github_token"], repo_name, pr["number"], pr.get("diff_url")
     )
-    ai_key, ai_provider = await _organization_ai_config(org_id)
-    risk = await analyze_code(diff_text, {"title": pr.get("title", "Untitled"), "body": pr.get("body") or ""}, custom_api_key=ai_key, provider=ai_provider) if diff_text.strip() else _diff_unavailable_result()
+    risk = await analyze_pull_request(diff_text, pr.get("title", "Untitled"), pr.get("body") or "", org_id)
     author = (pr.get("user") or {}).get("login", "Unknown")
-    scan_id = await save_scan_to_db(org_id, repo_name, pr["number"], risk, pr.get("html_url"), pr_title=pr.get("title", "Untitled"), pr_author=author, project_id=project_id)
+    head_sha = (pr.get("head") or {}).get("sha")
+    scan_id = await save_scan_to_db(org_id, repo_name, pr["number"], risk, pr.get("html_url"), pr_title=pr.get("title", "Untitled"), pr_author=author, project_id=project_id, head_sha=head_sha)
+
+    # Post the verdict as a GitHub check so it can gate merges.
+    if connection and head_sha and creds.get("merge_gate_enabled", True):
+        check_payload = github_checks.build_check_payload(
+            risk, head_sha=head_sha, threshold=creds["merge_block_threshold"], scan_id=str(scan_id) if scan_id else None,
+        )
+        check = await github_checks.publish_check_run(
+            connection["installation_id"], connection["repository_id"], repo_name, check_payload,
+        )
+        if check and scan_id:
+            await get_database()["scans"].update_one({"_id": scan_id}, {"$set": {"check_run": {**check, "threshold": creds["merge_block_threshold"]}}})
+
     deliveries = await dispatch_notifications(creds, risk, {
         "summary": f"PR #{pr['number']} in {repo_name}", "title": pr.get("title", "Untitled"),
         "url": pr.get("html_url"), "repo": repo_name, "pr_id": pr["number"], "author": author,
+        "scan_id": str(scan_id) if scan_id else None,
     }, org_id)
     if scan_id and deliveries:
         await get_database()["scans"].update_one({"_id": scan_id}, {"$set": {"deliveries": deliveries, "deliveries_updated_at": datetime.utcnow()}})
+    return {"status": "processed"}
+
+
+async def _record_merge_evidence(org_id: str, project_id: str, payload: dict):
+    """On merge, attach reviewer approvals to the PR's latest scan (change-management evidence)."""
+    pr = payload.get("pull_request") or {}
+    repo_name = (payload.get("repository") or {}).get("full_name")
+    evidence = {"reviews_available": False}
+    creds = await get_org_credentials(org_id, repo_name, project_id)
+    if creds and creds.get("github_token"):
+        try:
+            evidence = await github_checks.fetch_review_evidence(creds["github_token"], repo_name, pr["number"])
+        except Exception:
+            logger.exception("Could not fetch review evidence for %s#%s", repo_name, pr.get("number"))
+    merged_at = pr.get("merged_at")
+    try:
+        merged_at = datetime.strptime(merged_at, "%Y-%m-%dT%H:%M:%SZ") if merged_at else datetime.utcnow()
+    except ValueError:
+        merged_at = datetime.utcnow()
+    merge = {
+        **evidence,
+        "merged_at": merged_at,
+        "merged_by": (pr.get("merged_by") or {}).get("login"),
+        "merge_commit_sha": pr.get("merge_commit_sha"),
+        "base_branch": (pr.get("base") or {}).get("ref"),
+    }
+    db = get_database()
+    latest = await db["scans"].find_one(
+        {"org_id": str(org_id), "repo": repo_name, "pr_id": pr.get("number")}, sort=[("timestamp", -1)],
+    )
+    if not latest:
+        return {"status": "ignored", "message": "No NovaScan analysis exists for this PR"}
+    await db["scans"].update_one({"_id": latest["_id"]}, {"$set": {"merge": merge}})
+    return {"status": "processed", "evidence": "merge"}
+
+
+async def _process_check_run_action(org_id: str, connection: dict, payload: dict):
+    """Handle the "False positive" / "Useful alert" buttons on the NovaScan check."""
+    if payload.get("action") != "requested_action":
+        return {"status": "ignored"}
+    check_run = payload.get("check_run") or {}
+    if check_run.get("name") != github_checks.CHECK_NAME or not check_run.get("external_id"):
+        return {"status": "ignored"}
+    identifier = (payload.get("requested_action") or {}).get("identifier")
+    verdict = {github_checks.ACTION_FALSE_POSITIVE: "false_positive", github_checks.ACTION_USEFUL: "useful"}.get(identifier)
+    if not verdict:
+        return {"status": "ignored"}
+    actor = (payload.get("sender") or {}).get("login") or "github-user"
+    scan = await record_feedback(check_run["external_id"], verdict, actor, source="github_check", org_id=org_id)
+    if not scan:
+        return {"status": "error", "message": "Scan not found"}
+    await _republish_check(scan, connection, payload["repository"]["full_name"], check_run.get("id"), check_run.get("head_sha"))
+    return {"status": "processed", "verdict": verdict}
+
+
+async def _republish_check(scan: dict, connection: dict, repo_full_name: str, check_run_id=None, head_sha=None):
+    """Re-render the NovaScan check after feedback (a false positive unblocks the merge)."""
+    threshold = int((scan.get("check_run") or {}).get("threshold") or settings.DEFAULT_MERGE_BLOCK_THRESHOLD)
+    check_run_id = check_run_id or (scan.get("check_run") or {}).get("id")
+    if not check_run_id:
+        return None
+    updated = github_checks.build_check_payload(
+        {**scan, "reason": scan.get("summary")}, head_sha=head_sha or scan.get("head_sha") or "",
+        threshold=threshold, scan_id=str(scan["_id"]), feedback=scan.get("feedback"),
+    )
+    result = await github_checks.publish_check_run(
+        connection["installation_id"], connection["repository_id"], repo_full_name, updated, check_run_id=check_run_id,
+    )
+    if result:
+        await get_database()["scans"].update_one({"_id": scan["_id"]}, {"$set": {"check_run": {**result, "threshold": threshold}}})
+    return result
+
+
+async def sync_check_after_feedback(scan: dict) -> None:
+    """Called when feedback arrives from the dashboard or Slack rather than GitHub."""
+    if not (scan and (scan.get("check_run") or {}).get("id") and scan.get("project_id")):
+        return
+    connection = await get_database()["oauth_connections"].find_one({
+        "provider": "github", "project_id": {"$in": [str(scan["project_id"])] + ([ObjectId(str(scan["project_id"]))] if ObjectId.is_valid(str(scan["project_id"])) else [])},
+    })
+    if connection and connection.get("installation_id") and connection.get("repository_id"):
+        try:
+            await _republish_check(scan, connection, scan.get("repo"))
+        except Exception:
+            logger.exception("Could not update the GitHub check after feedback")
+
+
+async def _record_marketplace_purchase(payload: dict):
+    """Record GitHub Marketplace plan changes for the purchasing account."""
+    purchase = payload.get("marketplace_purchase") or {}
+    account = purchase.get("account") or {}
+    if not account.get("login"):
+        return {"status": "skipped"}
+    db = get_database()
+    if db is None:
+        return {"status": "error", "message": "Database unavailable"}
+    plan = purchase.get("plan") or {}
+    await db["marketplace_accounts"].update_one(
+        {"account_id": account.get("id")},
+        {"$set": {
+            "account_id": account.get("id"),
+            "account_login": account.get("login"),
+            "account_type": account.get("type"),
+            "plan_id": plan.get("id"),
+            "plan_name": plan.get("name"),
+            "unit_count": purchase.get("unit_count"),
+            "on_free_trial": purchase.get("on_free_trial"),
+            "status": "cancelled" if payload.get("action") == "cancelled" else "active",
+            "last_action": payload.get("action"),
+            "updated_at": datetime.utcnow(),
+        }},
+        upsert=True,
+    )
     return {"status": "processed"}
 
 
@@ -390,7 +558,7 @@ async def dispatch_notifications(creds, risk_data, event_data, org_id: str, exis
     if risk_score >= 4:
         # Slack
         if not slack_done and not slack_url and creds.get("slack_token") and creds.get("slack_channel"):
-            slack_result = await send_slack_alert(creds, event_data["repo"], event_data["pr_id"], risk_data, notion_url, org_id)
+            slack_result = await send_slack_alert(creds, event_data["repo"], event_data["pr_id"], risk_data, notion_url, org_id, scan_id=event_data.get("scan_id"))
             if isinstance(slack_result, dict):
                 slack_url = slack_result.get("url")
                 slack_done = slack_result.get("status") == "sent"
@@ -420,7 +588,7 @@ async def dispatch_notifications(creds, risk_data, event_data, org_id: str, exis
         "slack": {"url": slack_url, "status": "sent" if slack_done else ("failed" if slack_error else "unavailable"), "error": slack_error},
     }
         
-async def send_slack_alert(creds, repo, pr_id, risk_data, notion_url, org_id):
+async def send_slack_alert(creds, repo, pr_id, risk_data, notion_url, org_id, scan_id=None):
     client = WebClient(token=creds["slack_token"])
     main_text = f"🚨 NovaScan Risk Alert: PR #{pr_id} in {repo}"
 
@@ -434,6 +602,9 @@ async def send_slack_alert(creds, repo, pr_id, risk_data, notion_url, org_id):
         action_elements.append({"type": "button", "text": {"type": "plain_text", "text": "📄 View Notion Report"}, "url": notion_url, "style": "primary"})
     else:
         action_elements.append({"type": "button", "text": {"type": "plain_text", "text": "📝 Generate Report Manually"}, "style": "danger", "action_id": "trigger_notion_pm", "value": f"{org_id}|https://github.com/{repo}/pull/{pr_id}"})
+    if scan_id:
+        action_elements.append({"type": "button", "text": {"type": "plain_text", "text": "👍 Useful"}, "action_id": SLACK_ACTION_USEFUL, "value": scan_id})
+        action_elements.append({"type": "button", "text": {"type": "plain_text", "text": "🚫 False positive"}, "action_id": SLACK_ACTION_FP, "value": scan_id})
 
     if action_elements:
         blocks.append({"type": "actions", "elements": action_elements})
@@ -542,22 +713,88 @@ async def create_jira_ticket_oauth(creds, repo, pr_id, pr_title, risk_data, pr_u
     return None
 
 # --- INTERACTIVE HANDLER ---
+SLACK_ACTION_USEFUL = "novascan_feedback_useful"
+SLACK_ACTION_FP = "novascan_feedback_fp"
+
+
+def verify_slack_signature(signing_secret: str, timestamp: str, body: bytes, signature: str, now: Optional[float] = None) -> bool:
+    """Slack request signing (v0): HMAC-SHA256 over "v0:{ts}:{body}", 5-minute replay window."""
+    if not (signing_secret and timestamp and signature):
+        return False
+    try:
+        if abs((now or time.time()) - int(timestamp)) > 60 * 5:
+            return False
+    except ValueError:
+        return False
+    base = b"v0:" + timestamp.encode() + b":" + body
+    expected = "v0=" + hmac.new(signing_secret.encode(), base, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+async def _handle_slack_feedback(payload: dict, action: dict, background_tasks: BackgroundTasks):
+    verdict = "useful" if action["action_id"] == SLACK_ACTION_USEFUL else "false_positive"
+    scan_id = action.get("value") or ""
+    db = get_database()
+    scan = await db["scans"].find_one(scan_id_query(scan_id)) if db is not None else None
+    if not scan:
+        return {"status": "error"}
+    # The clicking workspace must be the one connected to this scan's project.
+    slack_conn = await db["oauth_connections"].find_one({"provider": "slack", "project_id": {"$in": [str(scan.get("project_id")), ObjectId(str(scan["project_id"])) if ObjectId.is_valid(str(scan.get("project_id"))) else None]}})
+    expected_team = (slack_conn or {}).get("team_id")
+    if expected_team and expected_team != (payload.get("team") or {}).get("id"):
+        logger.warning("Rejected Slack feedback from a workspace not linked to this project")
+        return {"status": "error"}
+    user = payload.get("user") or {}
+    actor = f"slack:{user.get('username') or user.get('name') or user.get('id')}"
+    updated = await record_feedback(scan_id, verdict, actor, source="slack", org_id=scan.get("org_id"))
+    background_tasks.add_task(sync_check_after_feedback, updated)
+    if payload.get("response_url"):
+        label = "useful" if verdict == "useful" else "a false positive"
+        background_tasks.add_task(_slack_ephemeral, payload["response_url"], f"Thanks. Recorded this alert as {label}.")
+    return {"status": "ok"}
+
+
+async def _slack_ephemeral(response_url: str, text: str):
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            await client.post(response_url, json={"response_type": "ephemeral", "replace_original": False, "text": text})
+    except Exception:
+        logger.info("Could not post Slack ephemeral confirmation")
+
+
 @router.post("/slack/actions")
 async def handle_slack_interactive(request: Request, background_tasks: BackgroundTasks):
+    body = await request.body()
+    signing_secret = settings.SLACK_SIGNING_SECRET
+    signed = verify_slack_signature(
+        signing_secret or "", request.headers.get("X-Slack-Request-Timestamp", ""), body,
+        request.headers.get("X-Slack-Signature", ""),
+    )
+    if signing_secret and not signed:
+        raise HTTPException(status_code=401, detail="Invalid Slack signature")
     try:
         form_data = await request.form()
         payload = json.loads(form_data["payload"])
         action = payload["actions"][0]
-        
+
+        if action["action_id"] in (SLACK_ACTION_USEFUL, SLACK_ACTION_FP):
+            if not signed:
+                # Feedback edits the audit trail and can unblock merges: never accept it unsigned.
+                logger.error("Slack feedback ignored: set SLACK_SIGNING_SECRET to enable signed Slack actions")
+                return {"status": "error", "message": "Slack signing secret not configured"}
+            return await _handle_slack_feedback(payload, action, background_tasks)
+
         if action["action_id"] == "trigger_notion_pm":
+            if not signing_secret:
+                logger.warning("Accepting unsigned Slack action; configure SLACK_SIGNING_SECRET")
             raw_value = action["value"]
             if "|" not in raw_value: return {"status": "error"}
             org_id, pr_url = raw_value.split("|", 1)
-            
+
             # Use REPO NAME from URL to find credentials
             repo_name_from_url = pr_url.split("github.com/")[1].split("/pull")[0]
             creds = await get_org_credentials(org_id, repo_name_from_url)
-            
+
             if not creds: return {"status": "error"}
 
             background_tasks.add_task(

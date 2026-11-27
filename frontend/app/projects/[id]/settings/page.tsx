@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import api, { getUserFromToken } from '@/lib/api';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import MergeGateSettings from '@/components/projects/MergeGateSettings';
 import {
   ArrowLeft,
   AlertTriangle,
@@ -446,6 +447,8 @@ export default function ProjectSettingsPage() {
         </div>
         <Link href={`/projects/${encodeURIComponent(projectId)}#project-integrations`} className="inline-block text-sm font-medium text-primary hover:underline">Open the project dashboard</Link>
       </section>
+
+      <MergeGateSettings projectId={projectId} canManage={canManageProject} />
 
       {userRole === 'admin' && (
         <section className="space-y-4 rounded-xl border border-destructive/40 bg-destructive/5 p-6">

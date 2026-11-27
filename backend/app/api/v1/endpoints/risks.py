@@ -48,9 +48,66 @@ async def get_org_risks(
             scan["_id"] = str(scan["_id"])
         if "org_id" in scan:
              scan["org_id"] = str(scan["org_id"])
+        if scan.get("project_id") is not None:
+            scan["project_id"] = str(scan["project_id"])
         
         # Enrich with project name if missing (Mock for speed if needed, or simple lookup)
         # Ideally scans have 'repo' field.
         results.append(scan)
 
     return results
+
+
+# --- FEEDBACK LOOP ---------------------------------------------------------
+from datetime import datetime, timedelta
+from typing import Literal, Optional
+from fastapi import BackgroundTasks
+from pydantic import BaseModel, Field
+
+from app.services.feedback import compute_precision, record_feedback
+
+
+class FeedbackRequest(BaseModel):
+    verdict: Literal["useful", "false_positive"]
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.get("/metrics/precision")
+async def get_precision_metrics(
+    weeks: int = Query(12, ge=1, le=52),
+    project_id: str = Query(None),
+    current_user: User = Depends(get_current_user),
+):
+    """Alert precision from developer feedback: useful / (useful + false positive)."""
+    db = get_database()
+    org_id = current_user.current_org_id
+    if not org_id:
+        return compute_precision([], weeks)
+    org_ids = [str(org_id)] + ([ObjectId(str(org_id))] if ObjectId.is_valid(str(org_id)) else [])
+    query = {"org_id": {"$in": org_ids}, "timestamp": {"$gte": datetime.utcnow() - timedelta(weeks=weeks)}}
+    if project_id:
+        query["project_id"] = project_id
+    projection = {"risk_score": 1, "timestamp": 1, "feedback": 1, "scanner_findings.rule_id": 1}
+    scans = await db["scans"].find(query, projection).to_list(length=20000)
+    return compute_precision(scans, weeks)
+
+
+@router.post("/{scan_id}/feedback")
+async def submit_feedback(
+    scan_id: str,
+    body: FeedbackRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+):
+    if not current_user.current_org_id:
+        raise HTTPException(status_code=403, detail="No organization selected")
+    scan = await record_feedback(
+        scan_id, body.verdict, actor=current_user.email, source="dashboard",
+        org_id=current_user.current_org_id, note=body.note,
+    )
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    # Keep the GitHub check in sync (a false positive unblocks the merge).
+    from app.api.v1.endpoints.webhooks import sync_check_after_feedback
+    background_tasks.add_task(sync_check_after_feedback, scan)
+    return {"status": "ok", "feedback": {**scan["feedback"], "at": scan["feedback"]["at"].isoformat()}}

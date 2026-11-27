@@ -1,0 +1,17 @@
+NovaScan is installing at {{ .Values.publicUrl }}
+
+Next steps:
+  1. GitHub App webhook URL:   {{ .Values.publicUrl }}/api/v1/webhooks/github/app
+     Required App permissions: Contents (read), Pull requests (read), Checks (read & write)
+     Subscribe to events:      Pull request, Check run
+  2. Slack interactivity URL:  {{ .Values.publicUrl }}/api/v1/webhooks/slack/actions
+     (set SLACK_SIGNING_SECRET in the secret so feedback buttons are accepted)
+  3. Make "NovaScan Risk Review" a required status check in branch protection to block risky merges
+     (current threshold: score >= {{ .Values.config.mergeBlockThreshold }}).
+{{- if .Values.ollama.enabled }}
+  4. Self-hosted LLM: {{ .Values.ollama.model }}. In NovaScan, Settings -> BYOK, choose provider "ollama".
+{{- end }}
+{{- if .Values.mongodb.enabled }}
+
+WARNING: the bundled single-node MongoDB is for evaluation. Use a managed, backed-up MongoDB in production.
+{{- end }}

@@ -1,0 +1,154 @@
+{{- $fullname := include "novascan.fullname" . -}}
+{{- if .Values.mongodb.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-mongodb
+  labels: {{- include "novascan.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mongodb
+spec:
+  serviceName: {{ $fullname }}-mongodb
+  replicas: 1
+  selector:
+    matchLabels: {{- include "novascan.selector" . | nindent 6 }}
+      app.kubernetes.io/component: mongodb
+  template:
+    metadata:
+      labels: {{- include "novascan.selector" . | nindent 8 }}
+        app.kubernetes.io/component: mongodb
+    spec:
+      securityContext:
+        runAsUser: 999
+        fsGroup: 999
+      containers:
+        - name: mongodb
+          image: {{ .Values.mongodb.image }}
+          ports:
+            - containerPort: 27017
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- if .Values.mongodb.storageClassName }}
+        storageClassName: {{ .Values.mongodb.storageClassName }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.mongodb.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-mongodb
+  labels: {{- include "novascan.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector: {{- include "novascan.selector" . | nindent 4 }}
+    app.kubernetes.io/component: mongodb
+  ports:
+    - port: 27017
+---
+{{- end }}
+{{- if .Values.redis.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-redis
+  labels: {{- include "novascan.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "novascan.selector" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+  template:
+    metadata:
+      labels: {{- include "novascan.selector" . | nindent 8 }}
+        app.kubernetes.io/component: redis
+    spec:
+      containers:
+        - name: redis
+          image: {{ .Values.redis.image }}
+          args: ["--save", "", "--appendonly", "no"]
+          ports:
+            - containerPort: 6379
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-redis
+  labels: {{- include "novascan.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "novascan.selector" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+  ports:
+    - port: 6379
+---
+{{- end }}
+{{- if .Values.ollama.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-ollama
+  labels: {{- include "novascan.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ollama
+spec:
+  serviceName: {{ $fullname }}-ollama
+  replicas: 1
+  selector:
+    matchLabels: {{- include "novascan.selector" . | nindent 6 }}
+      app.kubernetes.io/component: ollama
+  template:
+    metadata:
+      labels: {{- include "novascan.selector" . | nindent 8 }}
+        app.kubernetes.io/component: ollama
+    spec:
+      {{- with .Values.ollama.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.ollama.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: ollama
+          image: {{ .Values.ollama.image }}
+          ports:
+            - containerPort: 11434
+          lifecycle:
+            postStart:
+              exec:
+                # Pull the model on first start (needs registry access once; pre-seed the PVC for full air-gap).
+                command: ["/bin/sh", "-c", "sleep 5; ollama pull {{ .Values.ollama.model }} || true"]
+          volumeMounts:
+            - name: models
+              mountPath: /root/.ollama
+          resources:
+            requests: {{- toYaml .Values.ollama.resources.requests | nindent 14 }}
+            limits: {{- toYaml (merge (dict) .Values.ollama.gpu .Values.ollama.resources.limits) | nindent 14 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: models
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- if .Values.ollama.storageClassName }}
+        storageClassName: {{ .Values.ollama.storageClassName }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.ollama.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-ollama
+  labels: {{- include "novascan.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "novascan.selector" . | nindent 4 }}
+    app.kubernetes.io/component: ollama
+  ports:
+    - port: 11434
+{{- end }}

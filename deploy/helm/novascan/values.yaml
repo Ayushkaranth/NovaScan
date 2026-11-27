@@ -1,0 +1,99 @@
+# NovaScan self-hosted values.
+#
+# Air-gapped / no-egress install (code never leaves your network):
+#   --set ollama.enabled=true --set config.osvEnabled=false
+# and set the organization's AI provider to "ollama" in Settings -> BYOK.
+
+# Public URL users reach NovaScan on (used for OAuth callbacks and GitHub check links).
+publicUrl: https://novascan.example.com
+
+imagePullSecrets: []
+
+backend:
+  image:
+    repository: ghcr.io/your-org/novascan-backend
+    tag: "1.0.0"
+    pullPolicy: IfNotPresent
+  replicas: 2
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "1", memory: 1Gi }
+  # Extra plain env vars, e.g. GITHUB_APP_ID, GITHUB_APP_SLUG, SLACK_CLIENT_ID.
+  extraEnv: {}
+
+frontend:
+  image:
+    # Build with: docker build --build-arg NEXT_PUBLIC_API_URL=/api/v1 ./frontend
+    # so the browser calls the backend on the same host through the ingress.
+    repository: ghcr.io/your-org/novascan-frontend
+    tag: "1.0.0"
+    pullPolicy: IfNotPresent
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: 500m, memory: 512Mi }
+
+config:
+  dbName: novascan
+  # Score at or above this fails the "NovaScan Risk Review" GitHub check.
+  mergeBlockThreshold: 7
+  scannersEnabled: true
+  # OSV.dev dependency CVE lookups need outbound HTTPS to api.osv.dev.
+  osvEnabled: true
+
+# Secrets. Prefer an existing Secret managed by your secret store
+# (External Secrets, Sealed Secrets, Vault). Keys expected in that Secret:
+#   SECRET_KEY, ENCRYPTION_SECRET_KEY, MONGODB_URL (if mongodb.enabled=false),
+#   GEMINI_API_KEY, GITHUB_APP_PRIVATE_KEY_BASE64, GITHUB_APP_CLIENT_SECRET,
+#   GITHUB_WEBHOOK_SECRET, SLACK_CLIENT_SECRET, SLACK_SIGNING_SECRET,
+#   JIRA_CLIENT_SECRET, NOTION_CLIENT_SECRET, GOOGLE_CLIENT_SECRET, RESEND_API_KEY
+secrets:
+  existingSecret: ""
+  # Only for evaluation: let the chart create the Secret from these values.
+  create: false
+  values:
+    SECRET_KEY: ""
+    ENCRYPTION_SECRET_KEY: ""
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {}
+  host: novascan.example.com
+  tls:
+    enabled: true
+    secretName: novascan-tls
+
+# Bundled MongoDB, for evaluation and small installs. For production point
+# MONGODB_URL in your Secret at a managed/replicated MongoDB and disable this.
+mongodb:
+  enabled: true
+  image: mongo:7.0
+  storage: 10Gi
+  storageClassName: ""
+
+redis:
+  enabled: true
+  image: redis:7.4-alpine
+  # Used when redis.enabled=false
+  externalUrl: ""
+
+# Self-hosted LLM so no code is sent to a third-party AI provider.
+ollama:
+  enabled: false
+  image: ollama/ollama:0.5.7
+  model: llama3.1:8b
+  storage: 30Gi
+  storageClassName: ""
+  resources:
+    requests: { cpu: "2", memory: 8Gi }
+    limits: { memory: 16Gi }
+  # e.g. { nvidia.com/gpu: 1 } plus matching nodeSelector/tolerations
+  gpu: {}
+  nodeSelector: {}
+  tolerations: []
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  fsGroup: 1001

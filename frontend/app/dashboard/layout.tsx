@@ -15,6 +15,7 @@ import {
   ListChecks,
   UserRound,
   Building2,
+  FileCheck2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -72,6 +73,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             icon={<ShieldAlert className="w-4 h-4" />}
             label="Risk Feed"
             active={pathname.includes("/dashboard/risks")}
+          />
+          <NavItem
+            href="/dashboard/compliance"
+            icon={<FileCheck2 className="w-4 h-4" />}
+            label="Compliance"
+            active={pathname.includes("/dashboard/compliance")}
           />
           <NavItem
             href="/dashboard/team"
@@ -155,6 +162,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <NavItem href="/dashboard" icon={<Home className="w-4 h-4" />} label="Overview" active={pathname === "/dashboard"} />
             <NavItem href="/dashboard/projects" icon={<LayoutGrid className="w-4 h-4" />} label="Projects" active={pathname.includes("/projects")} />
             <NavItem href="/dashboard/risks" icon={<ShieldAlert className="w-4 h-4" />} label="Risk Feed" active={pathname.includes("/risks")} />
+            <NavItem href="/dashboard/compliance" icon={<FileCheck2 className="w-4 h-4" />} label="Compliance" active={pathname.includes("/compliance")} />
             <NavItem href="/dashboard/team" icon={<Building2 className="w-4 h-4" />} label="People" active={pathname === "/dashboard/team"} />
             <NavItem href="/dashboard/standup" icon={<ListChecks className="w-4 h-4" />} label="Standups" active={pathname.includes("/standup")} />
             <NavItem href="/dashboard/teams" icon={<Users className="w-4 h-4" />} label="Teams" active={pathname === "/dashboard/teams"} />

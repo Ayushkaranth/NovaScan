@@ -21,6 +21,18 @@ class Settings(BaseSettings):
     
     # AI Fallback Key
     GEMINI_API_KEY: Optional[str] = None
+    # Self-hosted LLM (used when an org selects the "ollama" provider)
+    OLLAMA_BASE_URL: Optional[str] = "http://localhost:11434"
+    OLLAMA_MODEL: Optional[str] = "llama3"
+
+    # PR merge gating (GitHub Checks). Score at or above this fails the check.
+    DEFAULT_MERGE_BLOCK_THRESHOLD: int = 7
+    # Deterministic scanners; disable OSV lookups for fully air-gapped installs.
+    SCANNERS_ENABLED: bool = True
+    OSV_ENABLED: bool = True
+
+    # Slack request signing (verifies interactive button callbacks)
+    SLACK_SIGNING_SECRET: Optional[str] = None
 
     # --- Enterprise OAuth 2.0 Connectors Settings ---
     # Repository-scoped GitHub App OAuth. Legacy OAuth App credentials remain
