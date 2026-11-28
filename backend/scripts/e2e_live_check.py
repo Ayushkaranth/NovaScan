@@ -12,8 +12,8 @@ Usage (from backend/):
         [--slack-token xoxb-... --slack-channel C0123] [--timeout 300] [--keep]
 
 The fake key is assembled at runtime and is not a real credential. GitHub push
-protection may still block the push; if so, allow it once for the sandbox repo
-or run with --pattern aws to use an AWS-format test key instead.
+protection blocks provider-format keys (Stripe, AWS) on most repos; the default
+--pattern dburl uses a database URL with an inline password instead.
 """
 import argparse
 import base64
@@ -28,6 +28,8 @@ CHECK_NAME = "NovaScan Risk Review"
 FAKE_KEYS = {
     "stripe": "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc",
     "aws": "AKIA" + "Q3EXAMPLE7TESTKEY"[:16],
+    # Not a provider token, so GitHub push protection lets it through; NovaScan still flags it as critical.
+    "dburl": "postgres://" + "novascan_e2e:Zq7vR2mX9kLp" + "@db.internal.example:5432/payments",
 }
 
 
@@ -44,7 +46,7 @@ def main() -> int:
     parser.add_argument("--github-token", required=True)
     parser.add_argument("--slack-token")
     parser.add_argument("--slack-channel")
-    parser.add_argument("--pattern", choices=sorted(FAKE_KEYS), default="stripe")
+    parser.add_argument("--pattern", choices=sorted(FAKE_KEYS), default="dburl")
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
@@ -65,6 +67,8 @@ def main() -> int:
             "content": base64.b64encode(content.encode()).decode()})
         if put.status_code >= 400:
             print("Could not commit the test file (push protection?). See --help.")
+            gh(client, "DELETE", f"/repos/{args.repo}/git/refs/heads/{branch}")
+            print("Deleted the test branch.")
             return 2
         pr = gh(client, "POST", f"/repos/{args.repo}/pulls", json={
             "title": "NovaScan E2E check (safe to close)", "head": branch, "base": base,
