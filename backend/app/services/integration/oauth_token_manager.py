@@ -9,7 +9,7 @@ from app.core.database import get_database
 
 logger = logging.getLogger(__name__)
 
-SECRET_FIELDS = ("access_token", "refresh_token", "bot_token", "github_access_token")
+SECRET_FIELDS = ("access_token", "refresh_token", "bot_token", "github_access_token", "webhook_secret")
 
 # In-memory fallback for local development. Connections are separated by org,
 # project, and provider just like the persistent records.
@@ -89,6 +89,20 @@ class OAuthTokenManager:
 
         logger.info("OAuth connection saved for provider '%s' on project '%s'", provider, project_id)
         return _public_summary(payload)
+
+    async def update_connection_fields(self, org_id: str, project_id: str, provider: str, fields: Dict[str, Any]) -> None:
+        """Set a few fields on an existing connection (secret fields are encrypted)."""
+        encrypted = _encrypt_payload(fields)
+        db = get_database()
+        if db is not None:
+            await db["oauth_connections"].update_one(
+                {"org_id": str(org_id), "project_id": str(project_id), "provider": provider.lower()},
+                {"$set": {**encrypted, "updated_at": datetime.utcnow()}},
+            )
+            return
+        record = _oauth_vault.get(str(org_id), {}).get(str(project_id), {}).get(provider.lower())
+        if record is not None:
+            record.update(encrypted)
 
     async def get_connection(self, org_id: str, project_id: str, provider: str) -> Optional[Dict[str, Any]]:
         if not org_id or not project_id:

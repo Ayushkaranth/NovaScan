@@ -58,6 +58,7 @@ NovaScan solves this by correlating **GitHub code diffs**, **Google Meet transcr
 - Developers mark alerts **Useful** or **False positive** from the check itself, from Slack buttons, or from the Risk Feed. A false positive turns the check neutral, which unblocks the merge, and the override is written to the audit trail.
 - `GET /api/v1/risks/metrics/precision` reports useful ÷ (useful + false positive) per week and the noisiest rules.
 - Slack interactions are verified with `SLACK_SIGNING_SECRET`. Unsigned feedback is rejected.
+- Repository webhooks from the older OAuth App flow are signed with a per-project secret and verified like GitHub App webhooks; unsigned deliveries get HTTP 401. Projects connected before this change must reconnect GitHub once (or move to the GitHub App) so NovaScan can add the secret to the existing hook.
 
 ### 📑 SOC 2 / ISO 27001 Evidence Export
 - `/dashboard/compliance` and `GET /api/v1/compliance/export?format=csv|pdf` produce an auditor-ready evidence log. Each PR is mapped to SOC 2 CC8.1, CC7.1–7.3 and CC6.1, and to ISO 27001:2022 A.8.32, A.8.28, A.8.29, A.8.8, A.5.17 and A.5.25.
@@ -75,8 +76,33 @@ See [`docs/go-to-market.md`](docs/go-to-market.md) for positioning and the GitHu
 - Review transcript analysis, task follow-ups, blockers, calendar events, and standup history from the team dashboard. Meet transcript import is an explicit sync action after Google generates a transcript.
 - The Google callback defaults in backend code to `https://novascan-backend.onrender.com/api/v1/standup/google/callback`. Add that exact URI under **Authorized redirect URIs** for the OAuth client whose ID is `806847537798-gn8qecu7pop140nhh9e3o8uiahb72frd.apps.googleusercontent.com`, then save the OAuth client and redeploy/restart the backend. Do not add it as an Authorized JavaScript origin. If you later configure `GOOGLE_CALENDAR_REDIRECT_URI`, its value must exactly match the URI registered in Google Cloud. For local development, register `http://localhost:8000/api/v1/standup/google/callback` separately and configure that redirect URI locally.
 
+### 🧭 Team Context in PR Scoring (RAG)
+- When a PR arrives, NovaScan reads the project's recent **Slack** channel history, **Jira** issues (keys found in the branch, title or body, plus recently updated issues) and **standup notes**. It ranks them against the PR with BM25 keyword scoring, exact signals (Jira key, PR number, branch name, changed files), recency, and **embedding similarity** from the org's own provider (Gemini, OpenAI or Ollama `nomic-embed-text`). Code is in `app/services/context/`.
+- The top items go into the prompt as **untrusted, cited evidence** (`[C1]`, `[C2]`...). The model returns a code-only score and a final score, and must cite the items that moved it.
+- Guardrails in code (`app/services/intelligence/guardrails.py`): context can **lower a score only with a valid citation and by at most 3 points**, and never below the scanner or sensitive-area minimums. Irrelevant text (including prompt-injection attempts) usually isn't retrieved at all.
+- **ZDR:** messages are fetched at scan time and discarded; vectors are never stored. Only the cited items' title, link and a 280-character excerpt are kept on the scan (`TEAM_CONTEXT_STORE_EXCERPTS=false` keeps only the link).
+- The Risk Feed's **Why this score** panel, the GitHub check, the GitLab comment and the Slack alert all show which message or ticket changed the score.
+
+### 📈 Learning From Feedback
+- **Few-shot memory:** labeled PRs that resemble the new one (same files, rules and title terms) are included as examples, at least one false positive when available.
+- **Rule suppression:** a scanner rule with at least 5 labels and precision of 20% or less in a project stops raising the score floor. Its findings stay visible and are marked. Critical findings and dependency CVEs are never suppressed.
+- **Calibration:** after 150 labels (`CALIBRATION_MIN_LABELS`), NovaScan fits a per-org logistic regression on the AI score, scanner counts, sensitive areas, history signals, context effect, size and timing. It retrains every 25 new labels. It adds "likelihood this alert is useful" with the top factors, and reports held-out Brier score and log loss against a base-rate baseline (`GET /api/v1/risks/calibration/status`). It never changes the merge gate.
+
+### 🕰️ Git History Risk Signals
+- For up to 15 changed files, NovaScan reads 180 days of commits and computes churn, the share of commits that were fixes or reverts, and how much of each file the author has touched, plus PR size. These are standard just-in-time defect-prediction signals. They go into the prompt and the dashboard as evidence, not as a score floor.
+
+### ✅ Reliable Scoring
+- PR assessments use **structured output** (Gemini `response_schema`, OpenAI strict `json_schema`, Ollama `format`) and are validated in `app/services/intelligence/assessment.py`. Invalid output gets one retry, then the analysis is marked failed. A failure never reads as "safe".
+- **Large diffs** are split by file, riskiest files first (scanner hits, sensitive paths, size), reviewed in up to 6 parts and combined. Coverage is shown when files were truncated or skipped by the AI; the deterministic scanners always cover every file.
+- **Schema, auth and payment changes** get a code-enforced minimum (`SENSITIVE_AREA_SCORE_FLOOR`, default 6, below the default merge threshold so path matches alone never block).
+- **Eval set:** `backend/evals/pr_risk_cases.json` holds known PRs with expected score ranges. Run `python scripts/run_evals.py` after any prompt, model or scoring change. It reports range accuracy, block precision and recall, and context-effect accuracy; `--min-accuracy` makes it a CI gate.
+
+### 🦊 GitLab Merge Requests
+- Project settings → **GitLab merge requests**: connect gitlab.com or self-managed GitLab with a project access token (role Developer, scope `api`). NovaScan returns a webhook URL and secret token (only its hash is stored). Add them under GitLab → Settings → Webhooks with **Merge request events**.
+- Each MR gets the same analysis, a `NovaScan Risk Review` **commit status** and one MR comment that's kept up to date. Turn on **Pipelines must succeed** to block merges on a failed status. Approvals are recorded on merge for the compliance export, and a dashboard false-positive flips the status to passing.
+
 ### 🧠 Contextual AI Risk & Intent Analysis
-- **Intent-Aware Code Scoring**: Analyzes GitHub Pull Request diffs alongside Slack chat history and meeting agreements to distinguish between emergency hotfixes and genuine security regressions.
+- **Intent-Aware Code Scoring**: Analyzes GitHub and GitLab diffs alongside Slack chat history, Jira tickets and standup agreements to distinguish between emergency hotfixes and genuine security regressions.
 - **False Positive Elimination**: Reduces alert fatigue by understanding developer discussions prior to deployment.
 - **Automated Triage Routing**: Automatically flags high-risk PRs for priority review and attaches actionable mitigation guidance.
 
@@ -104,7 +130,7 @@ See [`docs/go-to-market.md`](docs/go-to-market.md) for positioning and the GitHu
 - **Zero Key Friction**: Teams connect software tools in one click without manually sharing private Personal Access Tokens (PATs) or secret credentials.
 - **GitHub connector**: Installs the NovaScan GitHub App with access limited to the project’s selected repository.
 - **Notion audit reports**: Project admins connect a Notion public integration and choose a shared report page. Medium/high risk events (score 4/10 or above) create a detailed audit report and include its link in configured Slack/Jira alerts.
-- **Slack 1-Click OAuth ("Add to Slack")**: Standard OAuth 2.0 authorization (`channels:history`, `chat:write`) exchanging temporary codes for bot tokens.
+- **Slack 1-Click OAuth ("Add to Slack")**: Standard OAuth 2.0 authorization (`channels:history`, `channels:read`, `groups:history`, `groups:read` for private channels, `chat:write`) exchanging temporary codes for bot tokens. Add the same scopes under **OAuth & Permissions → Bot Token Scopes** in the Slack app, then reconnect Slack on each project to grant them.
 - **Atlassian Jira 3LO OAuth**: 3-Legged OAuth integration with automatic background token renewal (`offline_access`).
 - **AES-256 Token Vault**: All OAuth refresh tokens and credentials are encrypted at rest via envelope encryption (`oauth_token_manager.py`).
 
@@ -348,6 +374,33 @@ NOTION_CLIENT_ID="your_notion_public_connection_client_id"
 NOTION_CLIENT_SECRET="your_notion_public_connection_client_secret"
 # Optional; defaults to {BASE_URL}/api/v1/oauth/notion/callback
 # NOTION_REDIRECT_URI="https://api.example.com/api/v1/oauth/notion/callback"
+
+# Scoring pipeline (defaults shown)
+SENSITIVE_AREA_SCORE_FLOOR=6        # minimum score for schema/auth/payments changes
+LLM_MAX_DIFF_CHARS_PER_CALL=14000   # per-file chunking for large diffs
+LLM_MAX_CHUNKS=6
+TEAM_CONTEXT_ENABLED=true           # Slack/Jira/standup retrieval at PR time
+TEAM_CONTEXT_LOOKBACK_DAYS=14
+TEAM_CONTEXT_MAX_ITEMS=8
+TEAM_CONTEXT_STORE_EXCERPTS=true    # false keeps only links to cited items
+EMBEDDINGS_ENABLED=true             # semantic ranking via the org's provider; falls back to keywords
+HISTORY_SIGNALS_ENABLED=true
+HISTORY_LOOKBACK_DAYS=180
+HISTORY_MAX_FILES=15
+FEEDBACK_EXAMPLES_ENABLED=true
+RULE_SUPPRESSION_MIN_LABELS=5
+RULE_SUPPRESSION_MAX_PRECISION=0.2
+CALIBRATION_MIN_LABELS=150
+```
+
+### Testing
+
+```bash
+cd backend
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest -q                      # unit + in-process end-to-end tests (no network)
+python scripts/run_evals.py              # eval set against a real model (needs GEMINI_API_KEY)
+python scripts/e2e_live_check.py --repo you/sandbox --github-token "$(gh auth token)"     --slack-token xoxb-... --slack-channel C0123   # opens a real throwaway PR with a fake secret
 ```
 
 ### Frontend (`frontend/.env.local`)

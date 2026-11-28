@@ -233,6 +233,9 @@ class ProjectSettingsUpdate(BaseModel):
     merge_gate_enabled: Optional[bool] = None
     merge_block_threshold: Optional[int] = Field(default=None, ge=1, le=10)
 
+_MERGE_GATE_FIELDS = {"merge_gate_enabled", "merge_block_threshold"}
+
+
 @router.put("/{project_id}/settings")
 async def update_project_settings(
     project_id: str,
@@ -255,6 +258,16 @@ async def update_project_settings(
     update_data = settings_update.dict(exclude_unset=True)
     if not update_data:
          raise HTTPException(status_code=400, detail="No data provided")
+
+    # Integration tokens: org admins/HR or the project's assigned manager.
+    # Merge-gate policy is a change-management control (SOC 2 CC8.1), so only
+    # org admins/HR may change it; a manager cannot relax the gate on their own project.
+    is_admin = current_user.role in ("admin", "hr")
+    is_assigned_manager = current_user.role == "manager" and str(project.get("manager_id")) == str(current_user.id)
+    if not (is_admin or is_assigned_manager):
+        raise HTTPException(status_code=403, detail="Only organization admins or the assigned project manager can change project settings")
+    if not is_admin and set(update_data) & _MERGE_GATE_FIELDS:
+        raise HTTPException(status_code=403, detail="Only organization admins can change the merge gate")
 
     # Update nested settings fields
     set_fields = {f"settings.{k}": v for k, v in update_data.items()}

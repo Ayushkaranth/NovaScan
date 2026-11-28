@@ -30,6 +30,32 @@ class Settings(BaseSettings):
     # Deterministic scanners; disable OSV lookups for fully air-gapped installs.
     SCANNERS_ENABLED: bool = True
     OSV_ENABLED: bool = True
+    # Minimum score for PRs touching DB schema, auth or payment code. Kept
+    # below the default merge threshold so path matches alone never block.
+    SENSITIVE_AREA_SCORE_FLOOR: int = 6
+
+    # Large diffs are reviewed one group of files at a time, then combined.
+    LLM_MAX_DIFF_CHARS_PER_CALL: int = 14000
+    LLM_MAX_CHUNKS: int = 6
+
+    # Team context (RAG): Slack, Jira and meeting notes fetched at PR time,
+    # ranked in memory and discarded. Only cited excerpts are kept on the scan.
+    TEAM_CONTEXT_ENABLED: bool = True
+    TEAM_CONTEXT_LOOKBACK_DAYS: int = 14
+    TEAM_CONTEXT_MAX_ITEMS: int = 8
+    TEAM_CONTEXT_STORE_EXCERPTS: bool = True
+    EMBEDDINGS_ENABLED: bool = True
+
+    # Git history risk signals (churn, past fixes, ownership).
+    HISTORY_SIGNALS_ENABLED: bool = True
+    HISTORY_LOOKBACK_DAYS: int = 180
+    HISTORY_MAX_FILES: int = 15
+
+    # Learning from developer feedback.
+    FEEDBACK_EXAMPLES_ENABLED: bool = True
+    RULE_SUPPRESSION_MIN_LABELS: int = 5
+    RULE_SUPPRESSION_MAX_PRECISION: float = 0.2
+    CALIBRATION_MIN_LABELS: int = 150
 
     # Slack request signing (verifies interactive button callbacks)
     SLACK_SIGNING_SECRET: Optional[str] = None

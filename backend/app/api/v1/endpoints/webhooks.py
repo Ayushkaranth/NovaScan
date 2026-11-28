@@ -21,8 +21,11 @@ from app.core.crypto import decrypt_key
 from app.services.integration.oauth_token_manager import oauth_token_manager
 from app.services.integration.github_app import github_app_configured
 from app.services.integration import github_checks
-from app.services.scanners.engine import run_deterministic_scanners, apply_score_floor, findings_prompt_block
 from app.services.feedback import record_feedback, scan_id_query
+from app.services.intelligence.history_signals import github_commit_fetcher
+from app.services.pipeline.pr_analysis import (PRInput, run_pr_analysis,
+                                               diff_unavailable_result as _diff_unavailable_result,
+                                               organization_ai_config as _organization_ai_config)
 from slack_sdk import WebClient
 
 # Load Environment Variables
@@ -109,7 +112,7 @@ async def get_org_credentials(org_id: str, repo_full_name: str = None, project_i
         return None
 
 # --- HELPER: SAVE SCAN TO DB (FIXED) ---
-async def save_scan_to_db(org_id, repo, pr_id, risk_data, pr_url, pr_title="Untitled", pr_author="Unknown", project_id=None, head_sha=None):
+async def save_scan_to_db(org_id, repo, pr_id, risk_data, pr_url, pr_title="Untitled", pr_author="Unknown", project_id=None, head_sha=None, provider="github"):
     try:
         db = get_database()
         collection = db.get_collection("scans")
@@ -136,6 +139,18 @@ async def save_scan_to_db(org_id, repo, pr_id, risk_data, pr_url, pr_title="Unti
             "score_source": risk_data.get("score_source", "llm"),
             "scanner_findings": risk_data.get("scanner_findings") or [],
             "scanner_counts": risk_data.get("scanner_counts") or {},
+            "suppressed_rules": risk_data.get("suppressed_rules") or [],
+            # Explainability: what moved the score and why (metadata, plus short cited excerpts).
+            "score_breakdown": risk_data.get("score_breakdown") or {},
+            "score_without_context": risk_data.get("score_without_context"),
+            "team_context": risk_data.get("team_context"),
+            "history_signals": risk_data.get("history_signals"),
+            "similar_feedback": risk_data.get("similar_feedback") or [],
+            "sensitive_areas": risk_data.get("sensitive_areas") or {},
+            "changed_files": risk_data.get("changed_files") or [],
+            "ai_coverage": risk_data.get("ai_coverage"),
+            "calibration": risk_data.get("calibration"),
+            "provider": provider,
         }
         result = await collection.insert_one(scan_record)
         logger.info("Scan saved: %s by %s", pr_title, pr_author)
@@ -173,66 +188,48 @@ async def _fetch_pull_request_diff(token: str, repo_full_name: str, pr_number: i
         return "\n\n".join(patches)
 
 
-async def analyze_pull_request(diff_text: str, title: str, body: str, org_id: str) -> dict:
-    """Deterministic scanners first, then the LLM with scanner findings as evidence."""
-    if not diff_text.strip():
-        return _diff_unavailable_result()
-    scan = {"findings": [], "counts": {}, "score_floor": 0, "total": 0}
-    if settings.SCANNERS_ENABLED:
-        try:
-            scan = await run_deterministic_scanners(diff_text, include_dependencies=settings.OSV_ENABLED)
-        except Exception:
-            logger.exception("Deterministic scanners failed; continuing with AI analysis only")
-    ai_key, ai_provider = await _organization_ai_config(org_id)
-    analysis = await analyze_code(
-        diff_text, {"title": title, "body": body}, custom_api_key=ai_key, provider=ai_provider,
-        scanner_context=findings_prompt_block(scan),
+async def analyze_pull_request(diff_text: str, title: str, body: str, org_id: str, pr_input: Optional[PRInput] = None,
+                              creds: Optional[dict] = None, commit_fetcher=None) -> dict:
+    """Deterministic scanners, team context, history and feedback, then the LLM. See pr_analysis."""
+    pr_input = pr_input or PRInput(org_id=str(org_id), project_id=None, provider="github", repo="", number=0, title=title, body=body)
+    return await run_pr_analysis(pr_input, diff_text, creds, commit_fetcher)
+
+
+def _github_pr_input(org_id: str, project_id: Optional[str], repo_name: str, pr: dict) -> PRInput:
+    user = pr.get("user") or {}
+    return PRInput(
+        org_id=str(org_id), project_id=str(project_id) if project_id else None, provider="github", repo=repo_name,
+        number=pr.get("number") or 0, title=pr.get("title") or "Untitled", body=pr.get("body") or "",
+        author=user.get("login") or "", author_identities=[user.get("login") or ""],
+        branch=(pr.get("head") or {}).get("ref") or "", additions=pr.get("additions") or 0,
+        deletions=pr.get("deletions") or 0, changed_files=pr.get("changed_files") or 0,
     )
-    return apply_score_floor(analysis, scan)
 
 
-def _diff_unavailable_result() -> dict:
-    return {
-        "analysis_status": "failed",
-        "risk_score": None,
-        "reason": "NovaScan could not retrieve this pull request's code changes, so no risk score was produced. Check GitHub App pull request read access and retry with a new commit.",
-        "is_risky": False,
-    }
-
-
-async def _organization_ai_config(org_id: str) -> tuple[Optional[str], str]:
-    """Load and decrypt the organization's saved BYOK key for PR analysis."""
-    db = get_database()
-    if db is None:
-        return None, "gemini"
-    org_id_values = [str(org_id)]
-    if ObjectId.is_valid(str(org_id)):
-        org_id_values.append(ObjectId(str(org_id)))
-    organization = await db["organizations"].find_one(
-        {"_id": {"$in": org_id_values}}, {"ai_settings": 1}
-    )
-    ai_settings = (organization or {}).get("ai_settings") or {}
-    encrypted_key = ai_settings.get("encrypted_api_key")
-    try:
-        api_key = decrypt_key(encrypted_key) if encrypted_key else None
-    except Exception:
-        logger.exception("Unable to decrypt the organization's configured AI key")
-        api_key = None
-    return api_key, ai_settings.get("provider") or "gemini"
+async def _github_analysis(org_id: str, project_id: Optional[str], repo_name: str, pr: dict, diff_text: str, creds: dict) -> dict:
+    pr_input = _github_pr_input(org_id, project_id, repo_name, pr)
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        fetcher = github_commit_fetcher(creds["github_token"], repo_name, client) if creds.get("github_token") else None
+        return await analyze_pull_request(diff_text, pr_input.title, pr_input.body, org_id, pr_input, creds, fetcher)
 
 
 # Register the static GitHub App route before the legacy /github/{org_id}
 # route below. Otherwise, the path segment "app" is consumed as org_id.
+async def _run_logged(func, *args):
+    try:
+        await func(*args)
+    except Exception:
+        logger.exception("Background PR analysis failed")
+
+
 @router.post("/github/app")
-async def handle_github_app_webhook(request: Request):
+async def handle_github_app_webhook(request: Request, background_tasks: BackgroundTasks):
     """Verify and route GitHub App events to the exact linked project repository."""
     webhook_secret = getattr(settings, "GITHUB_WEBHOOK_SECRET", None)
     if not (webhook_secret and github_app_configured()):
         return {"status": "disabled"}
     body = await request.body()
-    signature = request.headers.get("X-Hub-Signature-256", "")
-    expected = "sha256=" + hmac.new(webhook_secret.encode(), body, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(signature, expected):
+    if not verify_github_signature(webhook_secret, body, request.headers.get("X-Hub-Signature-256", "")):
         raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
     event_type = request.headers.get("X-GitHub-Event")
     payload = json.loads(body)
@@ -255,6 +252,13 @@ async def handle_github_app_webhook(request: Request):
         if (connection.get("repository_full_name") or "").casefold() == repo_name.casefold():
             if event_type == "check_run":
                 return await _process_check_run_action(str(connection["org_id"]), connection, payload)
+            if payload.get("action") in ("opened", "synchronize", "reopened"):
+                # Analysis can take longer than GitHub's 10 s webhook timeout: reply now, work in the background.
+                background_tasks.add_task(
+                    _run_logged, _process_github_app_event,
+                    str(connection["org_id"]), str(connection["project_id"]), payload, connection,
+                )
+                return {"status": "accepted"}
             return await _process_github_app_event(
                 str(connection["org_id"]), str(connection["project_id"]), payload, connection
             )
@@ -262,82 +266,87 @@ async def handle_github_app_webhook(request: Request):
 
 
 # --- WEBHOOK HANDLER ---
+async def _legacy_webhook_secret(org_id: str, project_id: Optional[str], payload: dict) -> Optional[str]:
+    """Find the per-project secret NovaScan set on a repository webhook (legacy OAuth App installs)."""
+    if not project_id:
+        repo_full_name = (payload.get("repository") or {}).get("full_name") or ""
+        owner, _, name = repo_full_name.partition("/")
+        db = get_database()
+        if db is None or not (owner and name):
+            return None
+        org_values = [str(org_id)] + ([ObjectId(str(org_id))] if ObjectId.is_valid(str(org_id)) else [])
+        project = await db["projects"].find_one({
+            "organization_id": {"$in": org_values},
+            "repo_owner": {"$regex": f"^{re.escape(owner)}$", "$options": "i"},
+            "repo_name": {"$regex": f"^{re.escape(name)}$", "$options": "i"},
+        })
+        if not project:
+            return None
+        project_id = str(project["_id"])
+    conn = await oauth_token_manager.get_connection(org_id, project_id, "github")
+    return (conn or {}).get("webhook_secret")
+
+
+def verify_github_signature(secret: Optional[str], body: bytes, signature: str) -> bool:
+    if not (secret and signature):
+        return False
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+# --- LEGACY REPOSITORY WEBHOOK (OAuth App installs) ---
 @router.post("/github/{org_id}")
 @router.post("/github/{org_id}/{project_id}")
-async def handle_github_webhook(org_id: str, request: Request, project_id: Optional[str] = None):
+async def handle_github_webhook(org_id: str, request: Request, background_tasks: BackgroundTasks, project_id: Optional[str] = None):
+    """Repository webhooks created by the legacy OAuth App flow. Every delivery must be signed
+    with the per-project secret NovaScan set when it installed the hook; unsigned calls are rejected."""
+    body_content = await request.body()
     try:
-        body_content = await request.body()
-        if not body_content:
-            return {"status": "skipped", "message": "Empty body"}
-        
-        payload = await request.json()
-        event_type = request.headers.get("X-GitHub-Event")
+        payload = json.loads(body_content or b"{}")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    secret = await _legacy_webhook_secret(org_id, project_id, payload)
+    if not verify_github_signature(secret, body_content, request.headers.get("X-Hub-Signature-256", "")):
+        if not secret:
+            logger.warning("Rejected legacy GitHub webhook for org %s: no webhook secret on file. Reconnect GitHub "
+                           "for this project (or install the NovaScan GitHub App) to re-sign the hook.", org_id)
+        raise HTTPException(status_code=401, detail="Invalid or missing GitHub webhook signature")
 
-        if event_type == "pull_request" and payload.get("action") in ["opened", "synchronize", "reopened"]:
-            
-            # Extract PR Details
-            pr = payload.get("pull_request")
-            pr_number = pr.get("number")
-            repo_full_name = payload.get("repository", {}).get("full_name") # "Owner/Repo"
-            title = pr.get("title", "Untitled")
-            user_login = pr.get("user", {}).get("login", "Unknown") 
-            body = pr.get("body", "") or ""
-            diff_url = pr.get("diff_url")
-            pr_url = pr.get("html_url")
+    event_type = request.headers.get("X-GitHub-Event")
+    if event_type == "pull_request" and payload.get("action") in ["opened", "synchronize", "reopened"]:
+        background_tasks.add_task(_run_logged, _process_legacy_pull_request, org_id, project_id, payload)
+        return {"status": "accepted"}
+    return {"status": "ignored"}
 
-            logger.info(f"✅ Processing PR #{pr_number} ({repo_full_name}) for Org: {org_id}")
 
-            # 1. Fetch Credentials (Passing Repo Name to find Project)
-            creds = await get_org_credentials(org_id, repo_full_name, project_id)
-            if not creds:
-                logger.error("❌ No credentials found for this project.")
-                return {"status": "error", "message": "Credentials not found."}
+async def _process_legacy_pull_request(org_id: str, project_id: Optional[str], payload: dict):
+    pr = payload.get("pull_request") or {}
+    pr_number = pr.get("number")
+    repo_full_name = (payload.get("repository") or {}).get("full_name")
+    title = pr.get("title", "Untitled")
+    user_login = (pr.get("user") or {}).get("login", "Unknown")
+    logger.info("Processing PR #%s (%s) for org %s", pr_number, repo_full_name, org_id)
 
-            # 2. Get Diff (With Fixed Headers)
-            diff_text = ""
-            if creds.get("github_token"):
-                async with httpx.AsyncClient() as client:
-                    headers = {
-                        "Authorization": f"token {creds['github_token']}",
-                        "Accept": "application/vnd.github.v3.diff" 
-                    }
-                    resp = await client.get(diff_url, headers=headers, follow_redirects=True)
-                    if resp.status_code == 200:
-                        diff_text = resp.text
-                    else:
-                        logger.error(f"❌ Failed to fetch diff: {resp.status_code}")
+    creds = await get_org_credentials(org_id, repo_full_name, project_id)
+    if not creds:
+        logger.error("No credentials found for %s; skipping analysis", repo_full_name)
+        return
+    diff_text = ""
+    if creds.get("github_token"):
+        diff_text = await _fetch_pull_request_diff(creds["github_token"], repo_full_name, pr_number, pr.get("diff_url"))
+    risk_analysis = await _github_analysis(org_id, creds.get("project_id"), repo_full_name, pr, diff_text, creds)
+    scan_id = await save_scan_to_db(
+        org_id, repo_full_name, pr_number, risk_analysis, pr.get("html_url"),
+        pr_title=title, pr_author=user_login, project_id=creds.get("project_id"),
+        head_sha=(pr.get("head") or {}).get("sha"),
+    )
+    deliveries = await dispatch_notifications(creds, risk_analysis, {
+        "summary": f"PR #{pr_number} in {repo_full_name}", "title": title, "url": pr.get("html_url"),
+        "repo": repo_full_name, "pr_id": pr_number, "author": user_login, "scan_id": str(scan_id) if scan_id else None,
+    }, org_id)
+    if scan_id and deliveries:
+        await get_database()["scans"].update_one({"_id": scan_id}, {"$set": {"deliveries": deliveries, "deliveries_updated_at": datetime.utcnow()}})
 
-            # 3. Deterministic scanners + AI analysis
-            risk_analysis = await analyze_pull_request(diff_text, title, body, org_id)
-            
-            # 4. Save to DB (Passing Title/Author)
-            scan_id = await save_scan_to_db(
-                org_id, repo_full_name, pr_number, risk_analysis, pr_url, 
-                pr_title=title, 
-                pr_author=user_login,
-                project_id=creds.get("project_id"),
-                head_sha=(pr.get("head") or {}).get("sha"),
-            )
-
-            # 5. Trigger Dispatch
-            event_data = {
-                "summary": f"PR #{pr_number} in {repo_full_name}",
-                "title": title,
-                "url": pr_url,
-                "repo": repo_full_name,
-                "pr_id": pr_number,
-                "author": user_login,
-                "scan_id": str(scan_id) if scan_id else None,
-            }
-            deliveries = await dispatch_notifications(creds, risk_analysis, event_data, org_id)
-            if scan_id and deliveries:
-                await get_database()["scans"].update_one({"_id": scan_id}, {"$set": {"deliveries": deliveries, "deliveries_updated_at": datetime.utcnow()}})
-
-        return {"status": "processed"}
-
-    except Exception as e:
-        logger.error(f"❌ Error in webhook: {e}")
-        return {"status": "error", "message": str(e)}
 
 async def _process_github_app_event(org_id: str, project_id: str, payload: dict, connection: Optional[dict] = None):
     action = payload.get("action")
@@ -355,7 +364,7 @@ async def _process_github_app_event(org_id: str, project_id: str, payload: dict,
     diff_text = await _fetch_pull_request_diff(
         creds["github_token"], repo_name, pr["number"], pr.get("diff_url")
     )
-    risk = await analyze_pull_request(diff_text, pr.get("title", "Untitled"), pr.get("body") or "", org_id)
+    risk = await _github_analysis(org_id, project_id, repo_name, pr, diff_text, creds)
     author = (pr.get("user") or {}).get("login", "Unknown")
     head_sha = (pr.get("head") or {}).get("sha")
     scan_id = await save_scan_to_db(org_id, repo_name, pr["number"], risk, pr.get("html_url"), pr_title=pr.get("title", "Untitled"), pr_author=author, project_id=project_id, head_sha=head_sha)
@@ -453,6 +462,13 @@ async def _republish_check(scan: dict, connection: dict, repo_full_name: str, ch
 
 async def sync_check_after_feedback(scan: dict) -> None:
     """Called when feedback arrives from the dashboard or Slack rather than GitHub."""
+    if scan and (scan.get("check_run") or {}).get("provider") == "gitlab":
+        from app.api.v1.endpoints.gitlab import sync_gitlab_after_feedback
+        try:
+            await sync_gitlab_after_feedback(scan)
+        except Exception:
+            logger.exception("Could not update the GitLab status after feedback")
+        return
     if not (scan and (scan.get("check_run") or {}).get("id") and scan.get("project_id")):
         return
     connection = await get_database()["oauth_connections"].find_one({
@@ -596,6 +612,13 @@ async def send_slack_alert(creds, repo, pr_id, risk_data, notion_url, org_id, sc
         {"type": "header", "text": {"type": "plain_text", "text": "🚨 NovaScan Risk Alert"}},
         {"type": "section", "text": {"type": "mrkdwn", "text": f"*Repo:* {repo} | *PR:* #{pr_id}\n*Score:* {risk_data.get('risk_score')}/10\n*Reason:* {risk_data.get('reason')}"}}
     ]
+    citations = ((risk_data.get("team_context") or {}).get("citations") or [])[:3]
+    if citations:
+        refs = "\n".join(
+            f"• {'<' + c['url'] + '|' + c['title'] + '>' if c.get('url') else c.get('title')} ({c.get('effect')}): {c.get('why') or ''}"[:300]
+            for c in citations
+        )
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"*Team context considered:*\n{refs}"}]})
 
     action_elements = []
     if notion_url:

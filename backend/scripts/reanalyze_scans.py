@@ -2,6 +2,11 @@
 
 Run from the backend directory in an environment with production MongoDB,
 GitHub App, and Gemini/BYOK configuration. Requires --apply to write results.
+
+Uses the same pipeline as live webhooks (scanners, team context, git history,
+feedback examples, guardrails). Team context is read as it is *now* (the last
+TEAM_CONTEXT_LOOKBACK_DAYS days), not as it was when the PR was opened, so for
+old PRs pass --no-context to score the code alone.
 """
 import argparse
 import asyncio
@@ -23,7 +28,9 @@ if str(BACKEND_DIR) not in sys.path:
 from app.core.database import close_mongo_connection, connect_to_mongo, get_database
 from app.services.integration.oauth_token_manager import oauth_token_manager
 from app.services.integration.github_app import create_repository_token
-from app.services.intelligence.llm_engine import analyze_code
+from app.core.config import settings
+from app.services.intelligence.history_signals import github_commit_fetcher
+from app.services.pipeline.pr_analysis import PRInput, run_pr_analysis
 from app.api.v1.endpoints.webhooks import _organization_ai_config
 from app.api.v1.endpoints.webhooks import dispatch_notifications, get_org_credentials
 
@@ -98,7 +105,7 @@ async def run(apply: bool, org_filter: Optional[str], limit: Optional[int]) -> N
         query["org_id"] = {"$in": org_values}
     cursor = db["scans"].find(query, {
         "org_id": 1, "repo": 1, "pr_id": 1, "pr_title": 1, "pr_url": 1,
-        "risk_score": 1, "summary": 1, "is_risky": 1,
+        "risk_score": 1, "summary": 1, "is_risky": 1, "author": 1,
     }).sort("timestamp", -1)
     if limit:
         cursor = cursor.limit(limit)
@@ -150,7 +157,13 @@ async def run(apply: bool, org_filter: Optional[str], limit: Optional[int]) -> N
                 continue
             api_key, provider = ai_configs[org_id]
             title = rows[0].get("pr_title") or f"Pull request #{pr_number}"
-            result = await analyze_code(diff, {"title": title, "body": ""}, custom_api_key=api_key, provider=provider)
+            author = rows[0].get("author") or ""
+            creds = await get_org_credentials(org_id, repo, project_id, include_github_token=False) or {}
+            pr_input = PRInput(org_id=org_id, project_id=project_id, provider="github", repo=repo, number=pr_number,
+                               title=title, author=author, author_identities=[author])
+            async with httpx.AsyncClient(timeout=20) as client:
+                result = await run_pr_analysis(pr_input, diff, creds, github_commit_fetcher(token, repo, client),
+                                               ai_override=(api_key, provider))
             if result.get("analysis_status") == "failed" or result.get("risk_score") is None:
                 logger.warning("AI analysis failed for %s#%s; saved score left unchanged", repo, pr_number)
                 failed += 1
@@ -171,13 +184,26 @@ async def run(apply: bool, org_filter: Optional[str], limit: Optional[int]) -> N
                             "$push": {"reanalysis_history": {"$each": [old], "$slice": -5}},
                             "$set": {
                                 "risk_score": result.get("risk_score"),
-                                "analysis_status": "complete",
+                                "analysis_status": result.get("analysis_status", "complete"),
                                 "is_risky": bool(result.get("is_risky")),
                                 "summary": result.get("reason") or result.get("summary") or "Analysis completed",
                                 "action_needed": result.get("action_needed"),
                                 "recommendations": result.get("recommendations", []),
                                 "impact": result.get("impact"),
                                 "affected_areas": result.get("affected_areas", []),
+                                "llm_risk_score": result.get("llm_risk_score"),
+                                "score_source": result.get("score_source", "llm"),
+                                "scanner_findings": result.get("scanner_findings") or [],
+                                "scanner_counts": result.get("scanner_counts") or {},
+                                "suppressed_rules": result.get("suppressed_rules") or [],
+                                "score_breakdown": result.get("score_breakdown") or {},
+                                "team_context": result.get("team_context"),
+                                "history_signals": result.get("history_signals"),
+                                "similar_feedback": result.get("similar_feedback") or [],
+                                "sensitive_areas": result.get("sensitive_areas") or {},
+                                "changed_files": result.get("changed_files") or [],
+                                "ai_coverage": result.get("ai_coverage"),
+                                "calibration": result.get("calibration"),
                                 "reanalyzed_at": now,
                                 "project_id": project_id,
                             },
@@ -268,9 +294,12 @@ def main() -> None:
     parser.add_argument("--apply", action="store_true", help="Write successful reassessments back to MongoDB")
     parser.add_argument("--org-id", help="Limit to a single organization; omit to process all organizations")
     parser.add_argument("--limit", type=int, help="Limit the number of saved scan rows to inspect")
+    parser.add_argument("--no-context", action="store_true", help="Skip Slack/Jira/standup context (recommended for old PRs)")
     parser.add_argument("--deliver", action="store_true", help="Deliver existing scans to configured Notion/Jira/Slack integrations; does not rerun AI")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    if args.no_context:
+        settings.TEAM_CONTEXT_ENABLED = False
     if args.deliver:
         asyncio.run(deliver_saved_scans(args.apply, args.org_id, args.limit))
     else:

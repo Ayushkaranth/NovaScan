@@ -1,3 +1,4 @@
+import secrets
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 from urllib.parse import urlencode, quote
@@ -21,7 +22,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 GITHUB_SCOPES = "repo read:user admin:repo_hook"
-SLACK_SCOPES = "channels:history,channels:read,chat:write,team:read,incoming-webhook"
+SLACK_SCOPES = "channels:history,channels:read,groups:history,groups:read,chat:write,team:read,incoming-webhook"
 JIRA_SCOPES = "read:jira-work write:jira-work read:jira-user offline_access"
 
 
@@ -269,12 +270,17 @@ async def _after_save(org_id: str, provider: str, project_id: Optional[str]):
                 conn = await oauth_token_manager.get_connection(org_id, project_id, "github")
                 token = (conn or {}).get("access_token")
                 if project and token and (conn or {}).get("mode") != "github_app_repository":
+                    secret = conn.get("webhook_secret")
+                    if not secret:
+                        secret = secrets.token_urlsafe(32)
+                        await oauth_token_manager.update_connection_fields(org_id, project_id, "github", {"webhook_secret": secret})
                     webhook = await ensure_github_webhook(
                         token,
                         project.get("repo_owner") or "",
                         project.get("repo_name") or "",
                         org_id,
                         project_id,
+                        secret,
                     )
     return {"applied": applied, "webhook": webhook}
 

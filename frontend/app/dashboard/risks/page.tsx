@@ -27,8 +27,10 @@ import {
 import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
+import ScoreExplanation, { hasExplanation } from "@/components/risks/ScoreExplanation";
 
-type Finding = { scanner: string; rule_id: string; severity: string; title: string; path: string; line: number; cve?: string; fixed_version?: string };
+type Finding = { scanner: string; rule_id: string; severity: string; title: string; path: string; line: number; cve?: string; fixed_version?: string; suppressed?: boolean };
+type Calibration = { labels: number; min_labels: number; trained: boolean; metrics?: { brier?: number; baseline_brier?: number } | null };
 type Verdict = "useful" | "false_positive";
 type Precision = { precision: number | null; labeled: number; flagged: number; unlabeled: number; label_rate: number | null; weekly: { week: string; precision: number | null; useful: number; false_positive: number }[] };
 
@@ -45,6 +47,7 @@ export default function RisksPage() {
     const [precision, setPrecision] = useState<Precision | null>(null);
     const [pending, setPending] = useState<string | null>(null);
     const [focusId, setFocusId] = useState<string | null>(null);
+    const [calibration, setCalibration] = useState<Calibration | null>(null);
 
     useEffect(() => {
         if (typeof window !== "undefined") {
@@ -52,6 +55,7 @@ export default function RisksPage() {
         }
         fetchRisks();
         fetchPrecision();
+        api.get("/risks/calibration/status").then((res) => setCalibration(res.data)).catch(() => setCalibration(null));
     }, []);
 
     useEffect(() => {
@@ -121,7 +125,7 @@ export default function RisksPage() {
                         AI risk review backed by secret, static-analysis and dependency CVE scans on every pull request.
                     </p>
                 </div>
-                <PrecisionCard data={precision} />
+                <PrecisionCard data={precision} calibration={calibration} />
             </div>
 
             <div className="flex flex-col md:flex-row items-center gap-4 bg-card p-4 rounded-xl border border-border shadow-sm">
@@ -192,6 +196,12 @@ export default function RisksPage() {
                                         {risk.check_run?.conclusion && (
                                             <Badge variant="outline" className="text-xs">Check: {risk.check_run.conclusion}</Badge>
                                         )}
+                                        {risk.team_context?.effect && risk.team_context.effect !== "none" && (
+                                            <Badge variant="outline" className="text-xs">
+                                                Team context {risk.team_context.effect} score
+                                            </Badge>
+                                        )}
+                                        {risk.provider === "gitlab" && <Badge variant="outline" className="text-xs">GitLab</Badge>}
                                         <Badge variant={sev === "high" ? "destructive" : "secondary"}>
                                             {risk.risk_score == null ? "Analysis unavailable" : `Score: ${risk.risk_score}/10`}
                                         </Badge>
@@ -207,8 +217,9 @@ export default function RisksPage() {
                                         {findings.slice(0, 6).map((f, i) => {
                                             const Icon = scannerIcon[f.scanner] || Bug;
                                             return (
-                                                <li key={i} title={`${f.title} (${f.path}:${f.line})`}
+                                                <li key={i} title={`${f.title} (${f.path}:${f.line})${f.suppressed ? " - usually marked false positive by your team; not counted" : ""}`}
                                                     className={cn("inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
+                                                        f.suppressed ? "border-dashed border-border text-muted-foreground opacity-60" :
                                                         f.severity === "critical" || f.severity === "high" ? "border-red-300/60 text-red-700 dark:text-red-400" : "border-border text-muted-foreground")}>
                                                     <Icon className="w-3 h-3 shrink-0" />
                                                     <span className="truncate">{f.cve || f.rule_id}</span>
@@ -220,6 +231,8 @@ export default function RisksPage() {
                                     </ul>
                                 )}
 
+                                {hasExplanation(risk) && <ScoreExplanation scan={risk} defaultOpen={focusId === risk._id} />}
+
                                 <div className="pt-2 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
                                     <span className="flex items-center gap-1">
                                         <ClockIcon className="w-3 h-3" />
@@ -227,7 +240,7 @@ export default function RisksPage() {
                                     </span>
                                     {risk.pr_url && (
                                         <a href={risk.pr_url} target="_blank" rel="noopener noreferrer" className="hover:text-primary hover:underline flex items-center gap-1">
-                                            Open PR <ArrowUpRight className="w-3 h-3" />
+                                            Open {risk.provider === "gitlab" ? "MR" : "PR"} <ArrowUpRight className="w-3 h-3" />
                                         </a>
                                     )}
                                     {risk.project_id && (
@@ -276,7 +289,7 @@ function FeedbackButton({ active, disabled, onClick, icon, label }: { active: bo
     );
 }
 
-function PrecisionCard({ data }: { data: Precision | null }) {
+function PrecisionCard({ data, calibration }: { data: Precision | null; calibration: Calibration | null }) {
     if (!data) return null;
     const weeks = data.weekly || [];
     const max = 1;
@@ -301,6 +314,14 @@ function PrecisionCard({ data }: { data: Precision | null }) {
                 ))}
             </div>
             <p className="mt-2 text-xs text-muted-foreground">Useful ÷ (useful + false positive), from developer feedback.</p>
+            {calibration && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                    {calibration.trained
+                        ? `Usefulness model trained${calibration.metrics?.brier != null && calibration.metrics?.baseline_brier != null
+                            ? ` (Brier ${calibration.metrics.brier} vs ${calibration.metrics.baseline_brier} baseline)` : ""}.`
+                        : `Usefulness model: ${Math.min(calibration.labels, calibration.min_labels)}/${calibration.min_labels} labels collected.`}
+                </p>
+            )}
         </div>
     );
 }

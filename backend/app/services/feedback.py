@@ -37,7 +37,25 @@ async def record_feedback(scan_id: str, verdict: str, actor: str, source: str,
         {"$set": {"feedback": entry}, "$push": {"feedback_history": entry}},
         return_document=True,
     )
+    if result:
+        _schedule_retrain(db, result.get("org_id"))
     return result
+
+
+_background: set = set()
+
+
+def _schedule_retrain(db, org_id) -> None:
+    """Refit the org's calibration model in the background once enough labels exist."""
+    import asyncio
+    from app.services.learning.calibration import maybe_retrain
+
+    try:
+        task = asyncio.get_running_loop().create_task(maybe_retrain(db, str(org_id)))
+    except RuntimeError:
+        return
+    _background.add(task)
+    task.add_done_callback(_background.discard)
 
 
 def _week_start(ts: datetime) -> str:

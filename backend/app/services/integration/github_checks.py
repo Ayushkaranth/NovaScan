@@ -81,6 +81,49 @@ def _annotations(findings: List[Dict]) -> List[Dict]:
     return out
 
 
+_EFFECT_LABEL = {"lowered": "lowered the score", "raised": "raised the score", "neutral": "supports the assessment"}
+_SOURCE_LABEL = {"slack": "Slack", "jira": "Jira", "meeting": "Standup"}
+
+
+def explanation_lines(analysis: Dict) -> List[str]:
+    """Markdown explaining what moved the score; shared by GitHub checks and GitLab notes."""
+    lines: List[str] = []
+    breakdown = analysis.get("score_breakdown") or {}
+    ctx = analysis.get("team_context") or {}
+    citations = ctx.get("citations") or []
+    base = breakdown.get("llm_score_without_context")
+    after = breakdown.get("after_context_guardrail")
+    if citations or (base is not None and after is not None and base != after):
+        lines += ["", "### Team context"]
+        if base is not None and after is not None and base != after:
+            lines.append(f"Code alone scored **{base}/10**; team context {'lowered' if after < base else 'raised'} it to **{after}/10**.")
+        if breakdown.get("context_guardrail_note"):
+            lines.append(f"_{breakdown['context_guardrail_note']}_")
+        for c in citations[:6]:
+            label = f"{_SOURCE_LABEL.get(c.get('source'), c.get('source'))}: {c.get('title')}"
+            link = f"[{label}]({c['url']})" if c.get("url") else label
+            excerpt = f' "{c["excerpt"]}"' if c.get("excerpt") else ""
+            lines.append(f"- {link} {_EFFECT_LABEL.get(c.get('effect'), '')}: {c.get('why') or ''}{excerpt}")
+    areas = analysis.get("sensitive_areas") or {}
+    if areas and analysis.get("score_source") == "sensitive_area_floor":
+        lines += ["", f"_Touches sensitive code ({', '.join(areas)}), so the score is at least {breakdown.get('sensitive_floor')}._"]
+    history = analysis.get("history_signals") or {}
+    if history.get("reasons"):
+        lines += ["", f"**Git history ({history.get('level')} risk):** " + "; ".join(history["reasons"])]
+    calib = analysis.get("calibration") or {}
+    if calib.get("probability_useful") is not None:
+        lines += ["", f"**Likelihood this alert is useful:** {round(calib['probability_useful'] * 100)}% "
+                      f"(model trained on {calib.get('n_train')} reviewer labels)"]
+    coverage = analysis.get("ai_coverage") or {}
+    if coverage.get("unreviewed_files") or coverage.get("truncated_files"):
+        lines += ["", f"_AI reviewed {coverage.get('files_reviewed')} of {coverage.get('files_total')} files "
+                      f"in {coverage.get('chunks')} parts; deterministic scanners covered all files._"]
+    suppressed = analysis.get("suppressed_rules") or []
+    if suppressed:
+        lines += ["", f"_Rules this team usually marks false positive (not counted toward the score): {', '.join(suppressed[:8])}._"]
+    return lines
+
+
 def build_check_payload(analysis: Dict, *, head_sha: str, threshold: int, scan_id: Optional[str],
                         feedback: Optional[Dict] = None) -> Dict:
     verdict = (feedback or {}).get("verdict")
@@ -113,6 +156,7 @@ def build_check_payload(analysis: Dict, *, head_sha: str, threshold: int, scan_i
             lines.append(f"| {f['severity']} | {f['scanner']} | `{f['rule_id']}` | `{f['path']}:{f['line']}` |")
     if analysis.get("score_source") == "scanner_floor":
         lines += ["", f"_The AI score was {analysis.get('llm_risk_score')}; it was raised to the minimum implied by the deterministic findings._"]
+    lines += explanation_lines(analysis)
     lines += ["", "Use **False positive** above if this alert is wrong. Your feedback is recorded in the audit trail and improves precision tracking."]
 
     payload: Dict = {

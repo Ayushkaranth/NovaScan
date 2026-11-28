@@ -45,13 +45,39 @@ async def run_deterministic_scanners(diff: str, http_client: Optional[httpx.Asyn
     }
 
 
+def apply_suppression(scan: Dict, noisy: Dict[str, Dict]) -> Dict:
+    """Mark findings of rules this team keeps labelling false positive.
+
+    Suppressed findings stay visible (annotations, dashboard) but no longer
+    raise the score floor. Critical findings and dependency CVEs are never
+    suppressed: a known CVE or a live key is not a matter of taste.
+    """
+    if not noisy:
+        return scan
+    findings = []
+    for f in scan.get("findings", []):
+        f = dict(f)
+        if f.get("rule_id") in noisy and f.get("severity") != "critical" and f.get("scanner") != "dependencies":
+            f["suppressed"] = True
+            f["suppression"] = noisy[f["rule_id"]]
+        findings.append(f)
+    active = [f for f in findings if not f.get("suppressed")]
+    return {
+        **scan,
+        "findings": findings,
+        "score_floor": max((finding_floor(f) for f in active), default=0),
+        "suppressed_rules": sorted({f["rule_id"] for f in findings if f.get("suppressed")}),
+    }
+
+
 def findings_prompt_block(scan: Dict) -> str:
     """Render findings as grounded evidence for the LLM prompt."""
     if not scan.get("findings"):
         return "Deterministic scanners (secrets, static rules, dependency CVEs): no findings."
     rows = []
     for f in scan["findings"][:25]:
-        rows.append(f"- [{f['severity'].upper()}] {f['scanner']}/{f['rule_id']} at {f['path']}:{f['line']}: {f['title']}")
+        noisy = " (this team usually marks this rule a false positive)" if f.get("suppressed") else ""
+        rows.append(f"- [{f['severity'].upper()}] {f['scanner']}/{f['rule_id']} at {f['path']}:{f['line']}: {f['title']}{noisy}")
     return (
         "Deterministic scanner findings (ground truth; do not dismiss secrets or known CVEs, "
         "but use PR context to judge exploitability and false positives of static rules):\n" + "\n".join(rows)
@@ -63,6 +89,8 @@ def apply_score_floor(analysis: Dict, scan: Dict) -> Dict:
     merged = dict(analysis or {})
     merged["scanner_findings"] = scan.get("findings", [])
     merged["scanner_counts"] = scan.get("counts", {})
+    if scan.get("suppressed_rules"):
+        merged["suppressed_rules"] = scan["suppressed_rules"]
     floor = int(scan.get("score_floor") or 0)
     llm_score = merged.get("risk_score")
     try:
@@ -76,12 +104,13 @@ def apply_score_floor(analysis: Dict, scan: Dict) -> Dict:
             # LLM failed but scanners found something concrete: still score it.
             merged["risk_score"] = floor
             merged["analysis_status"] = "partial"
-            top = scan["findings"][0]
+            top = next((f for f in scan["findings"] if not f.get("suppressed")), scan["findings"][0])
             merged["reason"] = (
                 f"AI analysis was unavailable, but deterministic scanners found {scan.get('total', 0)} issue(s); "
                 f"most severe: {top['title']} at {top['path']}:{top['line']}."
             )
             merged["is_risky"] = floor >= 4
+            merged["score_source"] = "scanner_floor"
         return merged
 
     final = max(llm_score, floor)
