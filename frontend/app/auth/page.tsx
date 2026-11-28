@@ -4,7 +4,8 @@ import { GoogleLogin } from '@react-oauth/google';
 import { useRouter } from "next/navigation";
 import api from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
-import { Activity, Loader2, ShieldCheck, UserPlus } from "lucide-react";
+import { Loader2, ShieldCheck } from "lucide-react";
+import { Logo } from "@/components/shell/Logo";
 import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -112,39 +113,45 @@ export default function AuthPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
+    <div className="grid min-h-screen bg-background lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
+      <aside className="relative hidden flex-col justify-between bg-sidebar p-12 text-white lg:flex">
+        <Link href="/" aria-label="NovaScan home"><Logo /></Link>
+        <div className="max-w-md">
+          <p className="font-display text-[34px] font-semibold leading-[1.1] tracking-[-0.025em]">
+            Every pull request reviewed, explained and logged for your audit.
+          </p>
+          <ul className="mt-10 space-y-4 text-[15px] text-sidebar-foreground">
+            <li className="flex gap-3"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />Blocks merges that leak secrets or ship known CVEs</li>
+            <li className="flex gap-3"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />Cites the Slack thread or ticket behind each score</li>
+            <li className="flex gap-3"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />Exports SOC 2 and ISO 27001 change evidence</li>
+          </ul>
+        </div>
+        <p className="text-sm text-sidebar-muted">Your source code is never stored.</p>
+      </aside>
 
-      {/* Absolute Theme Toggle */}
-      <div className="absolute top-4 right-4">
+      <div className="relative flex flex-col items-center justify-center px-4 py-12 sm:px-8">
+      <div className="absolute right-4 top-4">
         <ThemeToggle />
       </div>
+      <Link href="/" className="mb-8 lg:hidden" aria-label="NovaScan home"><Logo /></Link>
 
-      {/* Logo Header */}
-      <div className="mb-8 flex items-center gap-2">
-        <div className="w-10 h-10 bg-primary rounded-xl flex items-center justify-center shadow-lg">
-          <Activity className="w-5 h-5 text-primary-foreground" />
-        </div>
-        <span className="font-bold text-2xl text-foreground">NovaScan</span>
-      </div>
-
-      <div className="w-full max-w-md">
+      <div className="w-full max-w-[400px]">
         <Tabs defaultValue="login" className="w-full">
           {/* Tab Selection */}
-          <TabsList className="grid w-full grid-cols-2 mb-6 h-12 bg-muted p-1 rounded-xl">
-            <TabsTrigger value="login" className="rounded-lg data-[state=active]:bg-background data-[state=active]:shadow-sm">
-              Log In
+          <TabsList className="mb-5 grid h-11 w-full grid-cols-2 rounded-lg bg-muted p-1">
+            <TabsTrigger value="login" className="rounded-md font-semibold data-[state=active]:bg-card data-[state=active]:shadow-panel">
+              Log in
             </TabsTrigger>
-            <TabsTrigger value="register" className="rounded-lg data-[state=active]:bg-background data-[state=active]:shadow-sm">
-              Sign Up
+            <TabsTrigger value="register" className="rounded-md font-semibold data-[state=active]:bg-card data-[state=active]:shadow-panel">
+              Sign up
             </TabsTrigger>
           </TabsList>
 
           {/* Login Content */}
           <TabsContent value="login">
-            <div className="bg-card rounded-3xl border border-border p-10 shadow-2xl text-center">
-              <ShieldCheck className="w-12 h-12 text-indigo-600 mx-auto mb-4" />
-              <h1 className="text-xl font-bold mb-2 text-foreground">Welcome Back</h1>
-              <p className="text-muted-foreground text-sm mb-8">Securely sign in to your workspace</p>
+            <div className="rounded-2xl border border-border bg-card p-8 shadow-panel">
+              <h1 className="text-2xl font-semibold">Log in to NovaScan</h1>
+              <p className="mt-1 mb-6 text-sm text-muted-foreground">Welcome back. Pick up where your team left off.</p>
 
               <form onSubmit={handleEmailLogin} className="flex flex-col gap-3 text-left">
                 <Input
@@ -169,7 +176,7 @@ export default function AuthPage() {
                   className="w-full flex items-center justify-center gap-2"
                 >
                   {loginLoading && <Loader2 className="animate-spin w-4 h-4" />}
-                  Sign In with Email
+                  Log in
                 </Button>
               </form>
 
@@ -203,10 +210,9 @@ export default function AuthPage() {
 
           {/* Register Content */}
           <TabsContent value="register">
-            <div className="bg-card rounded-3xl border border-border p-10 shadow-2xl text-center">
-              <UserPlus className="w-12 h-12 text-emerald-600 mx-auto mb-4" />
-              <h1 className="text-xl font-bold mb-2 text-foreground">Create Account</h1>
-              <p className="text-muted-foreground text-sm mb-8">Join NovaScan with your work Google account or email</p>
+            <div className="rounded-2xl border border-border bg-card p-8 shadow-panel">
+              <h1 className="text-2xl font-semibold">Create your account</h1>
+              <p className="mt-1 mb-6 text-sm text-muted-foreground">Use your work email or Google account.</p>
 
               <form onSubmit={handleEmailRegister} className="flex flex-col gap-3 text-left">
                 <Input
@@ -248,7 +254,7 @@ export default function AuthPage() {
                   className="w-full py-2 px-4 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 transition disabled:opacity-60 flex items-center justify-center gap-2"
                 >
                   {regLoading && <Loader2 className="animate-spin w-4 h-4" />}
-                  Create Account
+                  Create account
                 </button>
               </form>
 
@@ -279,9 +285,7 @@ export default function AuthPage() {
           </TabsContent>
         </Tabs>
 
-        <p className="mt-8 text-center text-[10px] text-muted-foreground uppercase tracking-widest font-bold">
-          Protected by Google Identity Services
-        </p>
+      </div>
       </div>
     </div>
   );

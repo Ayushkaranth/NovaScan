@@ -103,10 +103,10 @@ export default function SettingsPage() {
     }
 
     return (
-        <div className="space-y-8 animate-in fade-in duration-500 max-w-5xl">
+        <div className="space-y-8 max-w-5xl">
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                 <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
+                    <h1 className="text-[28px] font-semibold leading-tight md:text-[32px]">Settings</h1>
                     <p className="text-muted-foreground mt-1">
                         Manage configurations for <span className="font-semibold text-foreground">{org?.name}</span>.
                     </p>

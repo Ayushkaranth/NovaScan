@@ -136,7 +136,7 @@ export default function StandupPage() {
 
   if (loading) return <div className="flex min-h-[50vh] items-center justify-center"><Loader2 className="h-7 w-7 animate-spin" /></div>;
   return <main className="mx-auto max-w-7xl space-y-6 p-6 md:p-8">
-    <header className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm font-medium text-primary">Team operations</p><h1 className="mt-1 flex items-center gap-3 text-3xl font-bold"><ListChecks className="h-8 w-8 text-primary" /> Daily Standups</h1><p className="mt-2 text-muted-foreground">Schedule team check-ins, capture blockers, and turn meeting transcripts into tracked actions.</p></div>
+    <header className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-[28px] font-semibold leading-tight md:text-[32px]">Standups</h1><p className="mt-2 text-muted-foreground">Schedule team check-ins, capture blockers, and turn meeting transcripts into tracked actions.</p></div>
       <select aria-label="Select team" value={teamId} onChange={(e) => { const detectedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; setTeamId(e.target.value); setSchedule({ weekdays: [0,1,2,3,4], local_time: "10:00", duration_minutes: 15, timezone: detectedTimezone }); }} className="min-w-56 rounded-lg border border-input bg-background px-4 py-3">{teams.map((team) => <option key={team._id} value={team._id}>{team.name}</option>)}</select>
     </header>
     {error && <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</div>}{notice && <div role="status" className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-700 dark:text-emerald-300">{notice}</div>}

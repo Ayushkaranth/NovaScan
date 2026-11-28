@@ -57,7 +57,7 @@ type Scan = {
     suppressed_rules?: string[];
 };
 
-const SOURCE_ICON: Record<string, any> = { slack: MessageSquare, jira: Ticket, meeting: CalendarDays };
+const SOURCE_ICON: Record<string, typeof MessageSquare> = { slack: MessageSquare, jira: Ticket, meeting: CalendarDays };
 const SOURCE_NAME: Record<string, string> = { slack: "Slack messages", jira: "Jira issues", meeting: "standups", provided: "items" };
 const AREA_NAME: Record<string, string> = { database_schema: "database schema", authentication: "auth", payments: "payments" };
 const FEATURE_NAME: Record<string, string> = {

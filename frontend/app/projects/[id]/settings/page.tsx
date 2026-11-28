@@ -284,7 +284,7 @@ export default function ProjectSettingsPage() {
         <Link href={`/projects/${encodeURIComponent(projectId)}`} className="mb-4 inline-flex items-center text-sm text-muted-foreground hover:text-foreground">
           <ArrowLeft className="mr-2 h-4 w-4" /> Back to {project.name}
         </Link>
-        <h1 className="text-3xl font-bold tracking-tight">Project settings</h1>
+        <h1 className="text-[28px] font-semibold leading-tight md:text-[32px]">Project settings</h1>
         <p className="mt-1 text-muted-foreground">Manage this project’s details, team, and provider connections.</p>
       </div>
 

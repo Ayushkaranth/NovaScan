@@ -9,7 +9,31 @@ const config: Config = {
 	],
 	theme: {
 		extend: {
+			fontFamily: {
+				sans: ['var(--font-sans)', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+				display: ['var(--font-display)', 'var(--font-sans)', 'ui-sans-serif', 'sans-serif'],
+				mono: ['var(--font-mono)', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+			},
+			boxShadow: {
+				panel: '0 1px 2px 0 rgb(16 24 40 / 0.04), 0 1px 1px 0 rgb(16 24 40 / 0.02)',
+				raised: '0 12px 32px -12px rgb(16 24 40 / 0.18), 0 2px 6px -2px rgb(16 24 40 / 0.06)',
+			},
 			colors: {
+				sidebar: {
+					DEFAULT: 'hsl(var(--sidebar))',
+					foreground: 'hsl(var(--sidebar-foreground))',
+					muted: 'hsl(var(--sidebar-muted))',
+					active: 'hsl(var(--sidebar-active))',
+					border: 'hsl(var(--sidebar-border))',
+				},
+				risk: {
+					low: 'hsl(var(--risk-low))',
+					medium: 'hsl(var(--risk-medium))',
+					high: 'hsl(var(--risk-high))',
+					critical: 'hsl(var(--risk-critical))',
+				},
+				success: 'hsl(var(--success))',
+				warning: 'hsl(var(--warning))',
 				background: 'hsl(var(--background))',
 				foreground: 'hsl(var(--foreground))',
 				card: {

@@ -44,7 +44,7 @@ export default function BYOKSettingsPage() {
     <div className="space-y-8 max-w-4xl mx-auto">
       <div>
         <div className="flex items-center gap-3">
-          <h1 className="text-3xl font-bold tracking-tight">Enterprise BYOK & Privacy Security Vault</h1>
+          <h1 className="text-[28px] font-semibold leading-tight md:text-[32px]">AI key vault</h1>
           <Badge className="bg-amber-500/10 text-amber-500 border-amber-500/30 flex items-center gap-1">
             <Lock className="w-3 h-3" /> AES-256 Encrypted
           </Badge>

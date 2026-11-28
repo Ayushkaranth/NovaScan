@@ -68,10 +68,9 @@ export default function CompliancePage() {
     const exceptionsTotal = summary?.exceptions.reduce((n, e) => n + e.count, 0) ?? 0;
 
     return (
-        <div className="space-y-8 animate-in fade-in duration-500">
+        <div className="space-y-8">
             <div>
-                <h1 className="text-3xl font-bold tracking-tight flex items-center gap-3">
-                    <FileCheck2 className="w-8 h-8 text-primary" />
+                <h1 className="text-[28px] font-semibold leading-tight md:text-[32px]">
                     Compliance evidence
                 </h1>
                 <p className="text-muted-foreground mt-1 max-w-3xl">

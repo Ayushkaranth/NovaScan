@@ -180,7 +180,7 @@ export default function ProfilePage() {
   return (
     <div className="mx-auto max-w-3xl space-y-8 pb-12">
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">My profile</h1>
+        <h1 className="text-[28px] font-semibold leading-tight md:text-[32px]">My profile</h1>
         <p className="mt-1 text-muted-foreground">Update your name and the image shown on your account.</p>
       </div>
 

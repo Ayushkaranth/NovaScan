@@ -101,7 +101,7 @@ export default function TeamsPage() {
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm font-medium text-primary">Organization</p>
-          <h1 className="mt-1 flex items-center gap-3 text-3xl font-bold"><Users className="h-8 w-8 text-primary" /> Teams</h1>
+          <h1 className="text-[28px] font-semibold leading-tight md:text-[32px]">Teams</h1>
           <p className="mt-2 max-w-2xl text-muted-foreground">Organize employees and managers into teams, then schedule each team’s recurring standup.</p>
         </div>
         <Link href="/dashboard/standup"><Button variant="outline">Open standups</Button></Link>

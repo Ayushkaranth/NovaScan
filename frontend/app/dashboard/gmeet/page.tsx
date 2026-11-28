@@ -63,7 +63,7 @@ export default function GMeetDashboardPage() {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-border/50 pb-6">
         <div>
           <div className="flex items-center gap-3">
-            <h1 className="text-3xl font-bold tracking-tight">Google Meet AI Intelligence</h1>
+            <h1 className="text-[28px] font-semibold leading-tight md:text-[32px]">Meeting notes</h1>
             <Badge variant="outline" className="border-emerald-500/50 text-emerald-500 bg-emerald-500/10 flex items-center gap-1.5 py-1 px-3">
               <Lock className="w-3.5 h-3.5" /> Zero Data Retention (ZDR)
             </Badge>

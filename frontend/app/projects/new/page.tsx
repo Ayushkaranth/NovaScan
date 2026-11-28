@@ -194,7 +194,7 @@ export default function MasterOnboarding() {
   };
 
   return (
-    <div className="min-h-screen bg-background py-12 px-4 sm:px-6 lg:px-8 text-foreground">
+    <div className="text-foreground">
       <div className="max-w-4xl mx-auto">
         <button onClick={() => router.back()} className="flex items-center text-muted-foreground hover:text-foreground mb-6 transition-colors">
           <ArrowLeft className="h-4 w-4 mr-2" /> Back to Dashboard
@@ -202,7 +202,7 @@ export default function MasterOnboarding() {
 
         <form ref={formRef} onSubmit={handleSubmit} className="bg-card rounded-2xl shadow-xl overflow-hidden border border-border">
           <div className="bg-primary px-8 py-6">
-            <h1 className="text-2xl font-bold text-primary-foreground">🚀 New Project Onboarding</h1>
+            <h1 className="text-2xl font-bold text-primary-foreground">New project</h1>
             <p className="text-primary-foreground/80 mt-2">Configure this project, assign its team, and connect its tools.</p>
           </div>
 

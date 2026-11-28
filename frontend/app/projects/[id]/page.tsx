@@ -134,7 +134,7 @@ export default function ProjectDashboard() {
   if (!project) return <div className="p-12 text-center">Project not found</div>;
 
   return (
-    <div className="min-h-screen bg-background p-6 md:p-10 text-foreground">
+    <div className="text-foreground">
 
       {/* === TOP NAVIGATION === */}
       <div className="max-w-6xl mx-auto mb-8">
@@ -147,10 +147,10 @@ export default function ProjectDashboard() {
 
         <div className="flex justify-between items-start">
           <div>
-            <h1 className="text-3xl font-bold text-foreground flex items-center gap-3">
+            <h1 className="flex flex-wrap items-center gap-3 text-[28px] font-semibold leading-tight md:text-[32px]">
               {project.name}
-              <span className="px-3 py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold rounded-full border border-emerald-500/20">
-                LIVE
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-risk-low/25 bg-risk-low/10 px-2 py-0.5 font-sans text-xs font-medium text-risk-low">
+                Monitoring
               </span>
             </h1>
             <a

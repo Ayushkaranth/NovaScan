@@ -378,11 +378,11 @@ export default function TeamPage() {
   }
 
   return (
-    <div className="space-y-4 animate-in fade-in duration-500">
+    <div className="space-y-4">
       {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Team Members</h1>
+          <h1 className="text-[28px] font-semibold leading-tight md:text-[32px]">People</h1>
           <p className="text-muted-foreground mt-1.5">
             Manage your team members and their access
             <span className="ml-2 text-xs bg-muted px-2 py-0.5 rounded">

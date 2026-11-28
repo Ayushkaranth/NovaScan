@@ -3,11 +3,11 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Activity, CalendarDays, FolderGit2, ListChecks, Loader2, ShieldAlert, Users } from "lucide-react";
+import { CircleDot, FolderGit2, Loader2, Plus, ShieldCheck } from "lucide-react";
 import api from "@/lib/api";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { HRDashboard } from "@/components/dashboard/HRDashboard";
+import { RISK_LABEL, RiskEdge, RiskLevel, RiskMeter, riskLevel } from "@/components/risks/RiskMeter";
+import { EmptyState, PageHeader, Section } from "@/components/shell/PageHeader";
 
 type Workspace = {
   projects: any[];
@@ -107,55 +107,149 @@ export default function Dashboard() {
     return () => { active = false; };
   }, [router]);
 
-  if (loading) return <div className="flex min-h-[50vh] items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
+  if (loading) return <div className="flex min-h-[50vh] items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-label="Loading workspace" /></div>;
   if (!workspace) return <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-5 text-sm text-destructive">{error || "Workspace data is unavailable."}</div>;
 
   const { projects, risks, teams, standups, tasks } = workspace;
   const admin = ["admin", "hr"].includes(role);
+  const scored = risks.filter((r) => r.risk_score != null);
+  const attention = [...risks]
+    .filter((r) => (r.risk_score ?? 0) >= 7 && r.feedback?.verdict !== "false_positive")
+    .sort((a, b) => (b.risk_score ?? 0) - (a.risk_score ?? 0))
+    .slice(0, 5);
+  const mix = (["critical", "high", "medium", "low"] as RiskLevel[]).map((level) => ({
+    level, count: scored.filter((r) => riskLevel(r.risk_score) === level).length,
+  }));
+  const openTasks = tasks.filter((task) => task.status !== "done");
+  const firstName = (organization?.name || "").trim();
 
-  if (admin) return <HRDashboard orgData={{ organization, stats: { total_employees: workspace.employee_count, active_projects: projects.length } }} dashboardStats={{ total_risks: workspace.critical_risks, health_score: workspace.health_score, recent_activity: risks.slice(0, 5) }} />;
-
-  return <div className="space-y-8">
-    <header className="flex flex-wrap items-end justify-between gap-4">
-      <div><p className="text-sm font-medium text-primary">{organization?.name || "Workspace"}</p><h1 className="mt-1 text-3xl font-bold tracking-tight">{admin ? "Organization overview" : "My Workspace"}</h1><p className="mt-2 text-muted-foreground">Your assigned projects, team activity, risks, and standup follow-ups.</p></div>
-      <Button asChild variant="outline"><Link href="/dashboard/projects">View projects</Link></Button>
-    </header>
+  return <div className="space-y-10">
+    <PageHeader
+      meta={firstName || "Workspace"}
+      title="Overview"
+      description={attention.length
+        ? `${attention.length} high-risk ${attention.length === 1 ? "change needs" : "changes need"} a decision. Everything else is below the merge threshold.`
+        : "Nothing above the merge threshold right now."}
+      actions={<>
+        <Button asChild variant="outline"><Link href="/dashboard/risks">Open Risk Feed</Link></Button>
+        {admin && <Button asChild><Link href="/projects/new"><Plus className="h-4 w-4" /> New project</Link></Button>}
+      </>}
+    />
     {error && <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}
 
-    <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <Stat icon={<FolderGit2 className="h-4 w-4" />} label="Projects" value={projects.length} />
-      <Stat icon={<Users className="h-4 w-4" />} label="Teams" value={teams.length} />
-      <Stat icon={<ShieldAlert className="h-4 w-4" />} label="Critical risks" value={workspace.critical_risks} detail={`${risks.length} scans`} />
-      <Stat icon={<ListChecks className="h-4 w-4" />} label="Standups" value={standups.length} detail={`${tasks.filter((task) => task.status !== "done").length} open follow-ups`} />
+    <section aria-label="Summary" className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border shadow-panel lg:grid-cols-4">
+      <Stat label="Pull requests reviewed" value={risks.length} detail={`${projects.length} ${projects.length === 1 ? "project" : "projects"}`} />
+      <Stat label="High or critical, open" value={attention.length} tone={attention.length ? "critical" : undefined} detail={`${workspace.critical_risks} scored 8 or more`} />
+      <Stat label={admin ? "People" : "Teams"} value={admin ? (workspace.employee_count ?? "n/a") : teams.length} detail={admin ? `${teams.length} teams` : undefined} />
+      <Stat label="Open follow-ups" value={openTasks.length} detail={`${standups.length} ${standups.length === 1 ? "standup" : "standups"} recorded`} />
     </section>
 
-    <section className="grid gap-6 xl:grid-cols-2">
-      <Card><CardHeader className="flex flex-row items-center justify-between space-y-0"><div><CardTitle>Assigned projects</CardTitle><CardDescription>Projects linked to your account</CardDescription></div><Link className="text-sm text-primary hover:underline" href="/dashboard/projects">All projects</Link></CardHeader><CardContent className="space-y-3">
-        {projects.length ? projects.map((project) => <Link key={project._id} href={`/projects/${project._id}`} className="flex items-center justify-between gap-3 rounded-lg border p-4 transition-colors hover:bg-muted/50"><div className="min-w-0"><p className="truncate font-medium">{project.name}</p><p className="truncate text-sm text-muted-foreground">{project.repo_owner}/{project.repo_name}</p></div><FolderGit2 className="h-4 w-4 shrink-0 text-primary" /></Link>) : <Empty message="No projects are assigned to your account yet." />}
-      </CardContent></Card>
+    <div className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_360px]">
+      <Section title="Needs attention" description="Open changes at or above the merge threshold, riskiest first."
+        actions={<Link className="text-sm font-medium text-primary hover:underline" href="/dashboard/risks">All reviews</Link>}>
+        {attention.length ? (
+          <ol className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card shadow-panel">
+            {attention.map((risk) => (
+              <li key={risk._id} className="relative">
+                <Link href={`/dashboard/risks?scan=${risk._id}`} className="flex flex-col gap-2 py-4 pl-6 pr-5 hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                  <RiskEdge score={risk.risk_score} />
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{risk.pr_title || "Pull request"}</p>
+                    <p className="mt-0.5 truncate text-[13px] text-muted-foreground">
+                      <span className="font-mono text-[12px]">{risk.repo}</span> #{risk.pr_id}
+                      {risk.check_run?.conclusion === "failure" ? ", merge blocked" : ""}
+                    </p>
+                  </div>
+                  <RiskMeter score={risk.risk_score} size="sm" />
+                </Link>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <EmptyState icon={<ShieldCheck className="h-7 w-7" />} title="No high-risk changes open"
+            description="New pull requests scoring 7 or more will show up here." />
+        )}
+      </Section>
 
-      <Card><CardHeader className="flex flex-row items-center justify-between space-y-0"><div><CardTitle>Recent risk scans</CardTitle><CardDescription>Latest findings from your projects</CardDescription></div><Link className="text-sm text-primary hover:underline" href="/dashboard/risks">Risk feed</Link></CardHeader><CardContent className="space-y-3">
-        {risks.length ? risks.slice(0, 5).map((risk) => <div key={risk._id} className="flex items-start justify-between gap-4 rounded-lg border p-4"><div className="min-w-0"><p className="truncate font-medium">{risk.pr_title || risk.summary || "Pull request scan"}</p><p className="mt-1 truncate text-sm text-muted-foreground">{risk.repo || "Repository"} · {risk.timestamp ? new Date(risk.timestamp).toLocaleDateString() : "Date unavailable"}</p></div><span className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-xs font-semibold">Score {risk.risk_score ?? "—"}</span></div>) : <Empty message="No scans have been recorded for your projects yet." />}
-      </CardContent></Card>
+      <div className="space-y-8">
+        <Section title="Risk mix" description={`Across ${scored.length} scored pull requests`}>
+          <div className="rounded-xl border border-border bg-card p-5 shadow-panel">
+            <div className="flex h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+              {mix.map(({ level, count }) => count ? (
+                <span key={level} className={`h-full ${MIX_FILL[level]}`} style={{ width: `${(count / Math.max(1, scored.length)) * 100}%` }} />
+              ) : null)}
+            </div>
+            <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
+              {mix.map(({ level, count }) => (
+                <div key={level} className="flex items-center justify-between gap-2">
+                  <dt className="flex items-center gap-2 text-muted-foreground"><span className={`h-2 w-2 rounded-full ${MIX_FILL[level]}`} />{RISK_LABEL[level]}</dt>
+                  <dd className="font-semibold tabular-nums">{count}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </Section>
 
-      <Card><CardHeader className="flex flex-row items-center justify-between space-y-0"><div><CardTitle>Teams & standups</CardTitle><CardDescription>Team schedules and recent meeting notes</CardDescription></div><Link className="text-sm text-primary hover:underline" href="/dashboard/standup">Open standups</Link></CardHeader><CardContent className="space-y-3">
-        {teams.length ? teams.map((team) => <div key={team._id} className="flex items-center justify-between gap-3 rounded-lg border p-4"><div className="min-w-0"><p className="truncate font-medium">{team.name}</p><p className="text-sm text-muted-foreground">{team.standup_schedule ? `Scheduled ${team.standup_schedule.local_time || ""} ${team.standup_schedule.timezone || ""}` : "No recurring schedule"}</p></div><CalendarDays className="h-4 w-4 shrink-0 text-primary" /></div>) : <Empty message="You are not assigned to a team yet." />}
-        {standups.slice(0, 3).map((standup) => <div key={standup._id} className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">{standup.date ? new Date(standup.date).toLocaleString() : "Standup"}</p><p className="mt-1 line-clamp-2 text-sm">{standup.summary || "Standup notes"}</p></div>)}
-        {!teams.length && !standups.length && <Link href="/dashboard/standup" className="text-sm text-primary hover:underline">View standup workspace</Link>}
-      </CardContent></Card>
+        <Section title="Follow-ups" description="Open actions from standups"
+          actions={<Link className="text-sm font-medium text-primary hover:underline" href="/dashboard/standup">Standups</Link>}>
+          {openTasks.length ? (
+            <ul className="divide-y divide-border rounded-xl border border-border bg-card shadow-panel">
+              {openTasks.slice(0, 5).map((task) => (
+                <li key={task._id} className="flex items-start gap-3 px-4 py-3">
+                  <CircleDot className={`mt-0.5 h-4 w-4 shrink-0 ${task.status === "in_progress" ? "text-primary" : "text-muted-foreground"}`} />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">{task.title}</p>
+                    <p className="text-xs text-muted-foreground">{task.assignee_name || "Unassigned"}, {(task.status || "open").replace("_", " ")}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : <EmptyState title="No open follow-ups" description="Action items from analysed standups appear here." />}
+        </Section>
+      </div>
+    </div>
 
-      <Card><CardHeader><CardTitle>Follow-up tasks</CardTitle><CardDescription>Open actions from team standups</CardDescription></CardHeader><CardContent className="space-y-3">
-        {tasks.filter((task) => task.status !== "done").slice(0, 6).map((task) => <div key={task._id} className="flex items-start gap-3 rounded-lg border p-3"><Activity className="mt-0.5 h-4 w-4 shrink-0 text-primary" /><div className="min-w-0"><p className="font-medium">{task.title}</p><p className="text-sm text-muted-foreground">{task.assignee_name || "Unassigned"} · {(task.status || "open").replace("_", " ")}</p></div></div>)}
-        {!tasks.some((task) => task.status !== "done") && <Empty message="No open standup follow-ups." />}
-      </CardContent></Card>
-    </section>
+    <Section title="Projects" description={admin ? "Repositories NovaScan reviews" : "Projects you're assigned to"}
+      actions={<Link className="text-sm font-medium text-primary hover:underline" href="/dashboard/projects">All projects</Link>}>
+      {projects.length ? (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {projects.slice(0, 6).map((project) => {
+            const projectRisks = risks.filter((r) => String(r.project_id) === String(project._id));
+            const worst = projectRisks.reduce((m, r) => Math.max(m, r.risk_score ?? 0), 0);
+            return (
+              <Link key={project._id} href={`/projects/${project._id}`} className="rounded-xl border border-border bg-card p-4 shadow-panel transition-colors hover:border-foreground/20">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold">{project.name}</p>
+                    <p className="truncate font-mono text-[12px] text-muted-foreground">{project.repo_owner}/{project.repo_name}</p>
+                  </div>
+                  <FolderGit2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </div>
+                <div className="mt-4 flex items-center justify-between text-[13px] text-muted-foreground">
+                  <span>{projectRisks.length} reviewed</span>
+                  {projectRisks.length ? <RiskMeter score={worst} size="sm" showLabel={false} /> : <span>No reviews yet</span>}
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      ) : (
+        <EmptyState icon={<FolderGit2 className="h-7 w-7" />} title="No projects yet"
+          description={admin ? "Create a project and connect its repository to start reviewing pull requests." : "Ask an admin to add you to a project."}
+          action={admin ? <Button asChild><Link href="/projects/new"><Plus className="h-4 w-4" /> New project</Link></Button> : undefined} />
+      )}
+    </Section>
   </div>;
 }
 
-function Stat({ icon, label, value, detail }: { icon: React.ReactNode; label: string; value: number; detail?: string }) {
-  return <Card><CardContent className="flex items-center gap-3 p-5"><div className="rounded-lg bg-primary/10 p-2 text-primary">{icon}</div><div><p className="text-sm text-muted-foreground">{label}</p><p className="text-2xl font-bold">{value}</p>{detail && <p className="text-xs text-muted-foreground">{detail}</p>}</div></CardContent></Card>;
-}
+const MIX_FILL: Record<string, string> = { critical: "bg-risk-critical", high: "bg-risk-high", medium: "bg-risk-medium", low: "bg-risk-low" };
 
-function Empty({ message }: { message: string }) {
-  return <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{message}</div>;
+function Stat({ label, value, detail, tone }: { label: string; value: React.ReactNode; detail?: string; tone?: "critical" }) {
+  return (
+    <div className="bg-card p-5">
+      <p className="text-[13px] text-muted-foreground">{label}</p>
+      <p className={`mt-2 font-display text-[28px] font-semibold leading-none tabular-nums ${tone === "critical" ? "text-risk-critical" : ""}`}>{value}</p>
+      {detail && <p className="mt-2 text-xs text-muted-foreground">{detail}</p>}
+    </div>
+  );
 }
