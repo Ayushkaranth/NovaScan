@@ -5,7 +5,9 @@ import {
     Shield,
     Save,
     Trash2,
-    Loader2
+    Loader2,
+    Copy,
+    Check
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -143,8 +145,8 @@ export default function SettingsPage() {
                                 />
                             </div>
                             <div className="space-y-2">
-                                <Label>Organization ID</Label>
-                                <Input value={org?._id} disabled className="bg-muted font-mono" />
+                                <Label htmlFor="organization-id">Organization ID</Label>
+                                <CopyField id="organization-id" value={org?._id || ""} />
                             </div>
                         </CardContent>
                     </Card>
@@ -202,6 +204,33 @@ export default function SettingsPage() {
                     </Card>
                 </TabsContent>
             </Tabs>
+        </div>
+    );
+}
+
+function CopyField({ id, value }: { id: string; value: string }) {
+    const [copied, setCopied] = useState(false);
+    const copy = async () => {
+        if (!value) return;
+        try {
+            await navigator.clipboard.writeText(value);
+        } catch {
+            // Clipboard API unavailable (e.g. non-secure context): fall back to selecting the text.
+            const input = document.getElementById(id) as HTMLInputElement | null;
+            input?.select();
+            document.execCommand("copy");
+        }
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+    };
+    return (
+        <div className="flex gap-2">
+            <Input id={id} value={value} readOnly onFocus={(e) => e.currentTarget.select()} className="bg-muted font-mono" />
+            <Button type="button" variant="outline" onClick={copy} disabled={!value} aria-label="Copy organization ID" className="shrink-0">
+                {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {copied ? "Copied" : "Copy"}
+            </Button>
+            <span className="sr-only" role="status" aria-live="polite">{copied ? "Organization ID copied" : ""}</span>
         </div>
     );
 }

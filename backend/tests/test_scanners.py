@@ -141,3 +141,16 @@ async def test_llm_failure_falls_back_to_scanner_score():
     clean = await run_deterministic_scanners(git_diff("a.py", ["x = 1"]), include_dependencies=False)
     unchanged = apply_score_floor({"analysis_status": "failed", "risk_score": None}, clean)
     assert unchanged["risk_score"] is None and unchanged["analysis_status"] == "failed"
+
+
+def test_redact_secrets_scrubs_model_prose():
+    from app.services.scanners.secrets import redact_secrets, secret_values
+    db = "postgres://" + "svc:Zq7vR2mX9kLp" + "@db.internal:5432/app"
+    text = f"Committed {FAKE_AWS} and {db}; also password = 'hunter2hunter2x' in config."
+    out = redact_secrets(text)
+    assert FAKE_AWS not in out and "Zq7vR2mX9kLp" not in out and "hunter2hunter2x" not in out
+    assert "config" in out and "Committed" in out
+    custom = "custom-internal-token-7f3a9c"
+    lines = parse_added_lines(git_diff("a.py", [f'auth_key = "{custom}"']))
+    assert redact_secrets(f"the token {custom} leaked", secret_values(lines)) != f"the token {custom} leaked"
+    assert redact_secrets("") == "" and redact_secrets("no secrets here") == "no secrets here"

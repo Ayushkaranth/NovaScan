@@ -65,7 +65,9 @@ def fake_llm(prompts):
         citations = [{"ref": ref.group(1), "effect": "lowered", "why": "Announced hotfix with a rollback flag"}] if ref else []
         return {
             "risk_score": 5 if ref else 8, "score_without_context": 8, "is_risky": True,
-            "reason": "Refund logic changes in the payments service.", "action_needed": "Have payments on-call review.",
+            # Models do quote secrets back; NovaScan must scrub them before storing or sending anything.
+            "reason": "Refund logic changes in the payments service." + (f" Found key {FAKE_STRIPE} in refund.py." if FAKE_STRIPE in user_content else ""),
+            "action_needed": "Have payments on-call review." + (f" Rotate {FAKE_STRIPE}." if FAKE_STRIPE in user_content else ""),
             "recommendations": ["Add a test for repeated refunds"], "impact": "Customers could be refunded twice.",
             "affected_areas": ["payments"], "context_effect": "lowered" if ref else "none", "context_citations": citations,
         }
@@ -187,6 +189,8 @@ async def test_github_pr_end_to_end(env, with_secret):
         assert check["conclusion"] == "failure"
         assert any(a["path"] == "src/payments/refund.py" and a["annotation_level"] == "failure" for a in check["output"]["annotations"])
         assert FAKE_STRIPE not in json.dumps(check) and FAKE_STRIPE not in json.dumps(scan, default=str)
+        assert FAKE_STRIPE not in json.dumps(FakeSlack.sent, default=str)
+        assert "sk_l" in scan["summary"]  # redacted marker kept so reviewers know a key was quoted
     else:
         assert scan["risk_score"] == settings.SENSITIVE_AREA_SCORE_FLOOR
         assert check["conclusion"] == "success"

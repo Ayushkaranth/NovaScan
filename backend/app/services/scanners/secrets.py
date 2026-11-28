@@ -81,3 +81,28 @@ def scan_secrets(lines: List[AddedLine]) -> List[Dict]:
                     "evidence": _redact(value),
                 })
     return findings
+
+
+def redact_secrets(text: str, known: tuple = ()) -> str:
+    """Replace secret values in free text (e.g. an LLM's explanation) with a redacted marker.
+
+    Covers every rule pattern, generic ``password = "..."`` assignments, and any
+    exact values passed in ``known`` (the raw matches the scanners found in the diff).
+    """
+    if not text:
+        return text
+    for value in sorted({k for k in known if k and len(k) >= 8}, key=len, reverse=True):
+        text = text.replace(value, _redact(value))
+    for _rule_id, _description, pattern in SECRET_RULES:
+        text = pattern.sub(lambda m: _redact(m.group(0)), text)
+    return _GENERIC_ASSIGN.sub(lambda m: m.group(0).replace(m.group(1), _redact(m.group(1))), text)
+
+
+def secret_values(lines: List[AddedLine]) -> tuple:
+    """Raw secret strings present in the diff, used only in memory to scrub model output."""
+    values = []
+    for item in lines:
+        for _rule_id, _description, pattern in SECRET_RULES:
+            values.extend(m.group(0) for m in pattern.finditer(item.text))
+        values.extend(m.group(1) for m in _GENERIC_ASSIGN.finditer(item.text))
+    return tuple(values)

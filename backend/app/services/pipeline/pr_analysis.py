@@ -33,6 +33,7 @@ from app.services.intelligence.history_signals import CommitFetcher, collect_his
 from app.services.intelligence.llm_engine import analyze_code
 from app.services.learning import calibration, feedback_memory
 from app.services.scanners.diff import parse_added_lines, split_diff_by_file
+from app.services.scanners.secrets import redact_secrets, secret_values
 from app.services.scanners.engine import (apply_score_floor, apply_suppression, findings_prompt_block,
                                           run_deterministic_scanners)
 
@@ -162,6 +163,18 @@ async def run_pr_analysis(pr: PRInput, diff_text: str, creds: Optional[Dict] = N
         scanner_context=findings_prompt_block(scan), extra_context="\n\n".join(extra_blocks),
         valid_refs=team_ctx.refs, priority_paths=priority,
     )
+
+    # Never let a secret from the diff travel onward in the model's prose
+    # (scan record, GitHub check, Slack, Jira, Notion).
+    known = secret_values(parse_added_lines(diff_text))
+    for key in ("reason", "action_needed", "impact"):
+        if isinstance(analysis.get(key), str):
+            analysis[key] = redact_secrets(analysis[key], known)
+    for key in ("recommendations", "affected_areas"):
+        if isinstance(analysis.get(key), list):
+            analysis[key] = [redact_secrets(str(v), known) for v in analysis[key]]
+    for citation in analysis.get("context_citations") or []:
+        citation["why"] = redact_secrets(citation.get("why", ""), known)
 
     # 4. Guardrails.
     raw_llm = analysis.get("risk_score")

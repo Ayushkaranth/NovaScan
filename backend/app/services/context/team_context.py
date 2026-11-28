@@ -16,6 +16,7 @@ import httpx
 from app.core.config import settings
 from app.services.context import sources
 from app.services.context.embeddings import embed_texts
+from app.services.scanners.secrets import redact_secrets
 from app.services.context.retrieval import ContextItem, PRQuery, prefilter, prompt_block, rank
 
 logger = logging.getLogger(__name__)
@@ -122,6 +123,7 @@ async def resolve_citations(ctx: TeamContext, citations: List[Dict], creds: Dict
             }
             if settings.TEAM_CONTEXT_STORE_EXCERPTS:
                 text = " ".join(item.text.split())
+                text = redact_secrets(text)
                 record["excerpt"] = text[:280] + ("…" if len(text) > 280 else "")
             out.append(record)
     finally:
