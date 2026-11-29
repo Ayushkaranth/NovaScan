@@ -8,6 +8,9 @@ from app.core.database import get_database
 from typing import List, Dict, Any
 from bson import ObjectId
 from app.services.integration.oauth_token_manager import oauth_token_manager
+import logging
+
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 router = APIRouter()
@@ -217,4 +220,58 @@ async def broadcast_team_assignment(token: str, channel: str, project_name: str,
                 headers={"Authorization": f"Bearer {token}"}
             )
     except Exception as e:
-        print(f"Slack broadcast failed: {e}")
+        logger.info(f"Slack broadcast failed: {e}")
+
+
+# --- FIRST-RUN CHECKLIST -------------------------------------------------------
+
+def _org_values(org_id):
+    text = str(org_id)
+    return [text] + ([ObjectId(text)] if ObjectId.is_valid(text) else [])
+
+
+@router.get("/checklist")
+async def onboarding_checklist(current_user: User = Depends(get_current_user)):
+    """Steps from sign-up to the first blocked risky PR, computed from real data."""
+    db = get_database()
+    org_id = current_user.current_org_id
+    user = await db["users"].find_one({"email": current_user.email}, {"onboarding_dismissed_at": 1, "mfa_enabled": 1})
+    if not org_id:
+        steps = [{"id": "create_org", "title": "Create your organization", "done": False, "href": "/org/setup",
+                  "description": "Or open the invitation link a teammate sent you."}]
+        return {"steps": steps, "completed": 0, "total": 1, "dismissed": False}
+    values = _org_values(org_id)
+    projects = await db["projects"].count_documents({"organization_id": {"$in": values}})
+    repo = await db["oauth_connections"].count_documents(
+        {"org_id": str(org_id), "provider": {"$in": ["github", "gitlab", "bitbucket", "azure_devops"]}})
+    slack = await db["oauth_connections"].count_documents({"org_id": str(org_id), "provider": "slack"})
+    scans = await db["scans"].count_documents({"org_id": {"$in": values}})
+    gated = await db["scans"].count_documents({"org_id": {"$in": values}, "check_run": {"$exists": True}})
+    members = await db["users"].count_documents({"current_org_id": {"$in": values}})
+    invites = await db["org_invites"].count_documents({"org_id": str(org_id), "accepted_at": None, "revoked_at": None})
+    steps = [
+        {"id": "create_project", "title": "Add a project", "done": projects > 0, "href": "/projects/new",
+         "description": "A project links one repository to its team, Slack channel and merge gate."},
+        {"id": "connect_repo", "title": "Connect GitHub or GitLab", "done": repo > 0, "href": "/dashboard/projects",
+         "description": "Install the NovaScan GitHub App on the repository, or add a GitLab webhook."},
+        {"id": "first_scan", "title": "Open a pull request", "done": scans > 0, "href": "/dashboard/risks",
+         "description": "NovaScan reviews it within a minute and posts a check on the PR."},
+        {"id": "merge_gate", "title": "Turn on the merge gate", "done": gated > 0, "href": "/docs/merge-gate",
+         "description": "Mark “NovaScan Risk Review” as a required check in branch protection."},
+        {"id": "connect_slack", "title": "Send alerts to Slack", "done": slack > 0, "href": "/dashboard/projects",
+         "description": "High-risk PRs post to a channel with Useful / False positive buttons."},
+        {"id": "invite_team", "title": "Invite your team", "done": members > 1 or invites > 0, "href": "/dashboard/team",
+         "description": "Reviewers' feedback is what makes NovaScan quieter over time."},
+        {"id": "secure_account", "title": "Turn on two-factor authentication", "done": bool((user or {}).get("mfa_enabled")),
+         "href": "/dashboard/profile#security", "description": "Protects the account that controls your merge gate."},
+    ]
+    done = sum(1 for s in steps if s["done"])
+    return {"steps": steps, "completed": done, "total": len(steps),
+            "dismissed": bool((user or {}).get("onboarding_dismissed_at"))}
+
+
+@router.post("/checklist/dismiss")
+async def dismiss_checklist(current_user: User = Depends(get_current_user)):
+    await get_database()["users"].update_one({"email": current_user.email},
+                                             {"$set": {"onboarding_dismissed_at": datetime.utcnow()}})
+    return {"dismissed": True}

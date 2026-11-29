@@ -5,6 +5,10 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import {
+  Activity,
+  KeySquare,
+  LockKeyhole,
+  ScrollText,
   Building2,
   FileCheck2,
   FolderGit2,
@@ -23,8 +27,15 @@ import {
 import { getUserFromToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Logo } from "./Logo";
+import { getToken, logout, refreshAccessToken } from "@/lib/api";
 
-type NavLink = { href: string; label: string; icon: React.ComponentType<{ className?: string }>; match: (p: string) => boolean };
+type NavLink = {
+  href: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  match: (p: string) => boolean;
+  roles?: string[]; // shown only to these roles
+};
 
 const NAV: { group: string; items: NavLink[] }[] = [
   {
@@ -39,6 +50,7 @@ const NAV: { group: string; items: NavLink[] }[] = [
     group: "Audit",
     items: [
       { href: "/dashboard/compliance", label: "Compliance evidence", icon: FileCheck2, match: (p) => p.startsWith("/dashboard/compliance") },
+      { href: "/dashboard/audit", label: "Audit log", icon: ScrollText, match: (p) => p.startsWith("/dashboard/audit"), roles: ["admin", "hr"] },
     ],
   },
   {
@@ -52,9 +64,14 @@ const NAV: { group: string; items: NavLink[] }[] = [
 ];
 
 const FOOTER_NAV: NavLink[] = [
-  { href: "/dashboard/settings/byok", label: "AI key vault", icon: KeyRound, match: (p) => p.startsWith("/dashboard/settings/byok") },
+  { href: "/dashboard/deliveries", label: "Deliveries", icon: Activity, match: (p) => p.startsWith("/dashboard/deliveries"), roles: ["admin"] },
+  { href: "/dashboard/api-keys", label: "API keys", icon: KeySquare, match: (p) => p.startsWith("/dashboard/api-keys"), roles: ["admin"] },
+  { href: "/dashboard/security", label: "Security & SSO", icon: LockKeyhole, match: (p) => p.startsWith("/dashboard/security"), roles: ["admin"] },
+  { href: "/dashboard/settings/byok", label: "AI key vault", icon: KeyRound, match: (p) => p.startsWith("/dashboard/settings/byok"), roles: ["admin"] },
   { href: "/dashboard/settings", label: "Settings", icon: Settings, match: (p) => p === "/dashboard/settings" },
 ];
+
+const visible = (item: NavLink, role?: string) => !item.roles || (role ? item.roles.includes(role) : false);
 
 function initials(name: string) {
   const parts = name.replace(/@.*/, "").split(/[\s._-]+/).filter(Boolean);
@@ -103,14 +120,14 @@ function SidebarContent({ pathname, onNavigate }: { pathname: string; onNavigate
           <div key={section.group}>
             <p className="px-3 pb-1.5 text-xs font-medium text-sidebar-muted">{section.group}</p>
             <div className="space-y-0.5">
-              {section.items.map((item) => <SidebarLink key={item.href} item={item} active={item.match(pathname)} onNavigate={onNavigate} />)}
+              {section.items.filter((item) => visible(item, user?.role)).map((item) => <SidebarLink key={item.href} item={item} active={item.match(pathname)} onNavigate={onNavigate} />)}
             </div>
           </div>
         ))}
       </nav>
 
       <div className="space-y-0.5 border-t border-sidebar-border px-3 py-3">
-        {FOOTER_NAV.map((item) => <SidebarLink key={item.href} item={item} active={item.match(pathname)} onNavigate={onNavigate} />)}
+        {FOOTER_NAV.filter((item) => visible(item, user?.role)).map((item) => <SidebarLink key={item.href} item={item} active={item.match(pathname)} onNavigate={onNavigate} />)}
       </div>
 
       <div className="flex items-center gap-3 border-t border-sidebar-border px-4 py-3">
@@ -133,7 +150,7 @@ function SidebarContent({ pathname, onNavigate }: { pathname: string; onNavigate
         </button>
         <button
           type="button"
-          onClick={() => { localStorage.removeItem("token"); router.push("/auth"); }}
+          onClick={() => { logout(); }}
           className="rounded-md p-1.5 text-sidebar-muted hover:bg-sidebar-active hover:text-white"
           aria-label="Sign out"
         >
@@ -151,8 +168,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
-    if (!localStorage.getItem("token")) router.push("/auth");
+    // No access token in this tab: try the refresh cookie before sending the user to sign in.
+    if (getToken()) {
+      setMounted(true);
+      return;
+    }
+    refreshAccessToken().then((token) => {
+      if (token) setMounted(true);
+      else router.push(`/auth?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+    });
   }, [router]);
   useEffect(() => { setOpen(false); }, [pathname]);
 

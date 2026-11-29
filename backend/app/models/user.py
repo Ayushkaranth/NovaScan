@@ -32,5 +32,8 @@ class UserInDB(UserBase):
 class User(UserBase):
     id: str = Field(alias="_id")
     current_org_id: Optional[str] = None
-    # Change this line to allow None/Optional
     role: Optional[str] = None
+    mfa_enabled: bool = False
+    # Set per request, not stored: the session that authenticated this call.
+    session_id: Optional[str] = None
+    auth_method: Optional[str] = None

@@ -1,0 +1,66 @@
+name: Deploy
+
+# main -> staging automatically once CI passes; a v* tag -> production.
+# Each environment is a Render service with a deploy hook. Add the hook URLs
+# as repository secrets (Settings -> Secrets and variables -> Actions):
+#   RENDER_DEPLOY_HOOK_STAGING, RENDER_DEPLOY_HOOK_STAGING_WORKER,
+#   RENDER_DEPLOY_HOOK_PRODUCTION, RENDER_DEPLOY_HOOK_PRODUCTION_WORKER
+# and STAGING_API_URL / PRODUCTION_API_URL for the post-deploy smoke test.
+# Use GitHub Environments named "staging" and "production" to require approval.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  push:
+    tags: ["v*"]
+
+jobs:
+  staging:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Trigger Render deploys
+        env:
+          API_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}
+          WORKER_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_STAGING_WORKER }}
+        run: |
+          if [ -z "$API_HOOK" ]; then echo "RENDER_DEPLOY_HOOK_STAGING is not set; skipping"; exit 0; fi
+          curl -fsS -X POST "$API_HOOK"
+          if [ -n "$WORKER_HOOK" ]; then curl -fsS -X POST "$WORKER_HOOK"; fi
+      - name: Smoke test
+        env:
+          API_URL: ${{ secrets.STAGING_API_URL }}
+        run: |
+          if [ -z "$API_URL" ]; then exit 0; fi
+          for i in $(seq 1 30); do
+            if curl -fsS "$API_URL/ready" > /dev/null; then echo "staging is ready"; exit 0; fi
+            sleep 20
+          done
+          echo "staging did not become ready" && exit 1
+
+  production:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Trigger Render deploys
+        env:
+          API_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION }}
+          WORKER_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION_WORKER }}
+        run: |
+          if [ -z "$API_HOOK" ]; then echo "RENDER_DEPLOY_HOOK_PRODUCTION is not set" && exit 1; fi
+          curl -fsS -X POST "$API_HOOK"
+          if [ -n "$WORKER_HOOK" ]; then curl -fsS -X POST "$WORKER_HOOK"; fi
+      - name: Smoke test
+        env:
+          API_URL: ${{ secrets.PRODUCTION_API_URL }}
+        run: |
+          if [ -z "$API_URL" ]; then exit 0; fi
+          for i in $(seq 1 30); do
+            if curl -fsS "$API_URL/ready" > /dev/null; then echo "production is ready"; exit 0; fi
+            sleep 20
+          done
+          echo "production did not become ready" && exit 1

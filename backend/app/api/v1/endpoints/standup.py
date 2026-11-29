@@ -397,7 +397,7 @@ async def execute_standup_automations(
             )
             created_events.append(event.title)
         except Exception as e:
-            print(f"Failed to create event {event.title}: {e}")
+            logger.warning(f"Failed to create event {event.title}: {e}")
 
     # 2. Save Summary (History)
     standup_record = {

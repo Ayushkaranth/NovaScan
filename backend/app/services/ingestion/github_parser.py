@@ -3,6 +3,9 @@ from app.models.event import Event
 from app.workers.tasks import process_event_intelligence  # <--- The Brain Connection
 from bson import ObjectId
 from datetime import datetime
+import logging
+
+logger = logging.getLogger(__name__)
 
 async def process_github_event(raw_event_id: str, payload: dict):
     db = get_database()
@@ -76,7 +79,7 @@ async def process_github_event(raw_event_id: str, payload: dict):
             # Insert into 'events' collection
             await db["events"].insert_one(standard_event)
             
-            print(f"✅ Parsed GitHub Event: {standard_event['summary']}")
+            logger.info(f"Parsed GitHub Event: {standard_event['summary']}")
 
             # --- CRITICAL: Call the AI Worker ---
             # This sends the event ID to the background task to run Gemini analysis
@@ -89,7 +92,7 @@ async def process_github_event(raw_event_id: str, payload: dict):
             )
 
     except Exception as e:
-        print(f"❌ Error parsing GitHub event: {e}")
+        logger.warning(f"Error parsing GitHub event: {e}")
         await db["raw_events"].update_one(
             {"_id": ObjectId(raw_event_id)},
             {"$set": {"status": "error", "error": str(e)}}

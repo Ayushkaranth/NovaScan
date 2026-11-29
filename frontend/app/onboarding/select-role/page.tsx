@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import api from "@/lib/api";
+import api, { errorMessage, setToken } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { ShieldCheck, Users, Briefcase, Loader2 } from "lucide-react";
 import { motion } from "framer-motion";
@@ -23,10 +23,11 @@ export default function SelectRolePage() {
     setLoading(role);
     try {
       const res = await api.put("/auth/update-role", { role });
-      localStorage.setItem("token", res.data.access_token);
-      router.push("/dashboard");
+      setToken(res.data.access_token);
+      const next = new URLSearchParams(window.location.search).get("next");
+      router.push(next && next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard");
     } catch (err) {
-      alert("Failed to save role. Please try again.");
+      alert(errorMessage(err, "Failed to save role. Please try again."));
     } finally {
       setLoading(null);
     }

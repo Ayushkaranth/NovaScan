@@ -82,7 +82,7 @@ def env(monkeypatch):
         "GITHUB_APP_ID": "1", "GITHUB_APP_SLUG": "novascan", "GITHUB_APP_PRIVATE_KEY": "unused",
         "GITHUB_APP_CLIENT_ID": "cid", "GITHUB_APP_CLIENT_SECRET": "csecret", "GITHUB_WEBHOOK_SECRET": WEBHOOK_SECRET,
         "OSV_ENABLED": False, "FRONTEND_URL": "https://app.novascan.test", "BASE_URL": "https://api.novascan.test",
-        "CALIBRATION_MIN_LABELS": 10_000,
+        "CALIBRATION_MIN_LABELS": 10_000, "JOBS_EAGER": True,
     }.items():
         monkeypatch.setattr(settings, key, value)
     monkeypatch.setattr(github_app, "_app_jwt", lambda: "app-jwt")

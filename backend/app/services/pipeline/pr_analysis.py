@@ -32,6 +32,7 @@ from app.services.intelligence import guardrails
 from app.services.intelligence.history_signals import CommitFetcher, collect_history, history_prompt_block
 from app.services.intelligence.llm_engine import analyze_code
 from app.services.learning import calibration, feedback_memory
+from app.services.policy import EffectivePolicy, apply_disabled_rules, custom_sensitive_files, filter_diff
 from app.services.scanners.diff import parse_added_lines, split_diff_by_file
 from app.services.scanners.secrets import redact_secrets, secret_values
 from app.services.scanners.engine import (apply_score_floor, apply_suppression, findings_prompt_block,
@@ -108,12 +109,26 @@ async def _guard(name: str, coro, default):
 
 async def run_pr_analysis(pr: PRInput, diff_text: str, creds: Optional[Dict] = None,
                           commit_fetcher: Optional[CommitFetcher] = None, *, context_items=None,
-                          ai_override: Optional[Tuple[Optional[str], str]] = None) -> Dict:
-    """``context_items`` and ``ai_override`` are for the offline eval harness (scripts/run_evals.py)."""
+                          ai_override: Optional[Tuple[Optional[str], str]] = None,
+                          policy: Optional[EffectivePolicy] = None) -> Dict:
+    """``context_items`` and ``ai_override`` are for the offline eval harness (scripts/run_evals.py).
+
+    ``policy`` (from .novascan.yml and org settings) removes ignored files before
+    anything else sees the diff, disables scanner rules and adds sensitive paths.
+    """
     if not (diff_text or "").strip():
         return diff_unavailable_result()
     creds = creds or {}
     db = get_database()
+    ignored_files: List[str] = []
+    if policy and policy.ignore_paths:
+        diff_text, ignored_files = filter_diff(diff_text, policy.ignore_paths)
+        policy.ignored_files = ignored_files
+        if not diff_text.strip():
+            return {"analysis_status": "complete", "risk_score": 0, "is_risky": False,
+                    "reason": "Every changed file matches ignore_paths in the repository policy, so nothing was reviewed.",
+                    "action_needed": "None", "recommendations": [], "affected_areas": [],
+                    "policy": policy.summary(), "scanner_findings": [], "scanner_counts": {}}
 
     # 1. Deterministic scanners, with noisy rules suppressed.
     scan = {"findings": [], "counts": {}, "score_floor": 0, "total": 0}
@@ -125,12 +140,17 @@ async def run_pr_analysis(pr: PRInput, diff_text: str, creds: Optional[Dict] = N
     labeled = await _guard("labeled_scans", feedback_memory.load_labeled_scans(db, pr.org_id, pr.project_id), [])
     noisy = feedback_memory.noisy_rules(labeled)
     scan = apply_suppression(scan, noisy)
+    if policy and policy.disabled_rules:
+        scan = apply_disabled_rules(scan, policy.disabled_rules)
 
     patches = split_diff_by_file(diff_text)
     changed_paths = [p.path for p in patches if p.path and p.path != "unknown"]
     additions = pr.additions or sum(p.additions for p in patches)
     deletions = pr.deletions or sum(p.deletions for p in patches)
     areas = guardrails.sensitive_areas(changed_paths, parse_added_lines(diff_text))
+    custom = custom_sensitive_files(changed_paths, policy.sensitive_paths) if policy else []
+    if custom:
+        areas["policy_sensitive_paths"] = custom
 
     # 2. Context, history and feedback examples in parallel.
     ai_key, ai_provider = ai_override or await organization_ai_config(pr.org_id)
@@ -206,6 +226,8 @@ async def run_pr_analysis(pr: PRInput, diff_text: str, creds: Optional[Dict] = N
     analysis["changed_files"] = changed_paths[:300]
     analysis["sensitive_areas"] = areas
     analysis["score_breakdown"] = breakdown
+    if policy:
+        analysis["policy"] = policy.summary()
     model = await _guard("calibration_model", calibration.load_model(db, pr.org_id), None)
     calibrated = calibration.score_alert(model, {**analysis, "timestamp": datetime.utcnow()})
     if calibrated:

@@ -6,6 +6,7 @@ import base64
 import logging
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
+from app.services import audit
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from jose import jwt, JWTError
@@ -793,6 +794,8 @@ async def disconnect_provider(
                 {"_id": project["_id"]},
                 {"$unset": {field: "" for field in cleanup_fields}},
             )
+    await audit.record(db, org_id=current_user.current_org_id, action="integration.disconnected", actor=current_user,
+                       target_type="project", target_id=project_id, metadata={"provider": provider})
     return {"status": "success", "deleted": deleted, "provider": provider, "project_id": project_id}
 
 

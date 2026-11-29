@@ -7,6 +7,7 @@ import api, { getUserFromToken } from '@/lib/api';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import MergeGateSettings from '@/components/projects/MergeGateSettings';
 import GitLabSettings from '@/components/projects/GitLabSettings';
+import RepoProviderSettings from '@/components/projects/RepoProviderSettings';
 import {
   ArrowLeft,
   AlertTriangle,
@@ -452,6 +453,10 @@ export default function ProjectSettingsPage() {
       <MergeGateSettings projectId={projectId} canManage={canManageProject} />
 
       <GitLabSettings projectId={projectId} canManage={canManageProject} />
+
+      <RepoProviderSettings provider="bitbucket" projectId={projectId} canManage={canManageProject} />
+
+      <RepoProviderSettings provider="azure-devops" projectId={projectId} canManage={canManageProject} />
 
       {userRole === 'admin' && (
         <section className="space-y-4 rounded-xl border border-destructive/40 bg-destructive/5 p-6">

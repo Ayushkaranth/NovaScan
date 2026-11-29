@@ -31,3 +31,8 @@ email-validator==2.1.0
 tiktoken==0.5.2
 tenacity==8.2.3
 reportlab==4.2.5  # compliance PDF export
+PyYAML==6.0.2  # .novascan.yml policy files
+
+# --- Operations ---
+prometheus-client==0.20.0
+sentry-sdk[fastapi]==2.18.0

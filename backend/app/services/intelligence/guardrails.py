@@ -38,6 +38,7 @@ _AREA_LABELS = {
     "database_schema": "database schema",
     "authentication": "authentication or access control",
     "payments": "payments or billing",
+    "policy_sensitive_paths": "paths your policy marks sensitive",
 }
 # Docs, tests and fixtures touching these words are not themselves risky.
 _IGNORE_PATH = re.compile(r"(?i)(^|/)(docs?|tests?|__tests__|spec|fixtures?|examples?)/|\.(md|rst|txt|snap)$|(_test|\.test|\.spec)\.\w+$")

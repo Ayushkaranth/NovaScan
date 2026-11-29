@@ -1,12 +1,12 @@
 "use client";
 
 import { GoogleLogin } from '@react-oauth/google';
-import { useRouter } from "next/navigation";
-import api from "@/lib/api";
+import { useRouter, useSearchParams } from "next/navigation";
+import api, { errorCode, errorMessage, setToken } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, ShieldCheck } from "lucide-react";
 import { Logo } from "@/components/shell/Logo";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Input } from "@/components/ui/input";
@@ -14,9 +14,89 @@ import { Button } from "@/components/ui/button";
 import Link from "next/link";
 
 export default function AuthPage() {
+  return (
+    <Suspense fallback={null}>
+      <AuthPageInner />
+    </Suspense>
+  );
+}
+
+/** Only same-site relative paths are allowed as a post-login destination. */
+const safeNext = (value: string | null) =>
+  value && value.startsWith("/") && !value.startsWith("//") ? value : null;
+
+function AuthPageInner() {
   const router = useRouter();
+  const params = useSearchParams();
+  const next = safeNext(params.get("next"));
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
+
+  // Second factor
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaLoading, setMfaLoading] = useState(false);
+
+  // SSO
+  const [ssoOpen, setSsoOpen] = useState(params.get("sso") === "1");
+  const [ssoEmail, setSsoEmail] = useState("");
+  const [ssoLoading, setSsoLoading] = useState(false);
+
+  const finishLogin = (data: any) => {
+    if (data.mfa_required) {
+      setMfaToken(data.mfa_token);
+      return;
+    }
+    setToken(data.access_token);
+    if (data.mfa_setup_required) {
+      toast({ title: "Two-factor authentication required", description: "Your organization requires it. Set it up to continue." });
+      router.push("/dashboard/profile?mfa=required");
+    } else if (data.is_new_user) {
+      toast({ title: "Welcome!", description: "Please select your professional role." });
+      router.push(next ? `/onboarding/select-role?next=${encodeURIComponent(next)}` : "/onboarding/select-role");
+    } else {
+      router.push(next || "/dashboard");
+    }
+  };
+
+  const loginFailed = (err: any, title = "Login failed") => {
+    if (errorCode(err) === "sso_required") setSsoOpen(true);
+    toast({ variant: "destructive", title, description: errorMessage(err, "Please check your credentials.") });
+  };
+
+  const handleMfaVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMfaLoading(true);
+    try {
+      const res = await api.post("/auth/mfa/verify", { mfa_token: mfaToken, code: mfaCode.trim() });
+      finishLogin(res.data);
+    } catch (err: any) {
+      if (/sign in again/i.test(errorMessage(err))) setMfaToken(null);
+      toast({ variant: "destructive", title: "Verification failed", description: errorMessage(err, "That code isn't valid.") });
+    } finally {
+      setMfaLoading(false);
+      setMfaCode("");
+    }
+  };
+
+  const handleSso = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSsoLoading(true);
+    try {
+      const res = await api.get("/auth/sso/discover", { params: { email: ssoEmail.trim() } });
+      if (res.data.sso && res.data.login_url) {
+        const url = new URL(res.data.login_url, window.location.origin);
+        if (next) url.searchParams.set("next", next);
+        window.location.href = url.toString();
+        return;
+      }
+      toast({ variant: "destructive", title: "SSO isn't set up", description: "Your organization doesn't use single sign-on. Log in with your password or Google." });
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "SSO failed", description: errorMessage(err) });
+    } finally {
+      setSsoLoading(false);
+    }
+  };
 
   // Login form state
   const [loginEmail, setLoginEmail] = useState("");
@@ -37,18 +117,9 @@ export default function AuthPage() {
       const res = await api.post("/auth/google-login", {
         token: credentialResponse.credential
       });
-
-      localStorage.setItem("token", res.data.access_token);
-
-      if (res.data.is_new_user) {
-        toast({ title: "Welcome!", description: "Please select your professional role." });
-        router.push("/onboarding/select-role");
-      } else {
-        toast({ title: "Welcome Back", description: "Redirecting to dashboard..." });
-        router.push("/dashboard");
-      }
+      finishLogin(res.data);
     } catch (err) {
-      toast({ variant: "destructive", title: "Auth Failed", description: "Google login rejected." });
+      loginFailed(err, "Google sign-in failed");
     } finally {
       setLoading(false);
     }
@@ -63,17 +134,9 @@ export default function AuthPage() {
     setLoginLoading(true);
     try {
       const res = await api.post("/auth/login", { email: loginEmail, password: loginPassword });
-      localStorage.setItem("token", res.data.access_token);
-      if (res.data.is_new_user) {
-        toast({ title: "Welcome!", description: "Please select your professional role." });
-        router.push("/onboarding/select-role");
-      } else {
-        toast({ title: "Welcome Back", description: "Redirecting to dashboard..." });
-        router.push("/dashboard");
-      }
+      finishLogin(res.data);
     } catch (err: any) {
-      const msg = err?.response?.data?.detail || "Login failed. Please check your credentials.";
-      toast({ variant: "destructive", title: "Login Failed", description: msg });
+      loginFailed(err);
     } finally {
       setLoginLoading(false);
     }
@@ -101,12 +164,9 @@ export default function AuthPage() {
     setRegLoading(true);
     try {
       const res = await api.post("/auth/register", { email: regEmail, password: regPassword, full_name: regName });
-      localStorage.setItem("token", res.data.access_token);
-      toast({ title: "Account Created!", description: "Please select your professional role." });
-      router.push("/onboarding/select-role");
+      finishLogin({ ...res.data, is_new_user: true });
     } catch (err: any) {
-      const msg = err?.response?.data?.detail || "Registration failed. Please try again.";
-      toast({ variant: "destructive", title: "Registration Failed", description: msg });
+      toast({ variant: "destructive", title: "Registration failed", description: errorMessage(err, "Registration failed. Please try again.") });
     } finally {
       setRegLoading(false);
     }
@@ -136,7 +196,52 @@ export default function AuthPage() {
       <Link href="/" className="mb-8 lg:hidden" aria-label="NovaScan home"><Logo /></Link>
 
       <div className="w-full max-w-[400px]">
-        <Tabs defaultValue="login" className="w-full">
+        {mfaToken ? (
+          <div className="rounded-2xl border border-border bg-card p-8 shadow-panel">
+            <h1 className="text-2xl font-semibold">Two-factor authentication</h1>
+            <p className="mt-1 mb-6 text-sm text-muted-foreground">
+              Enter the 6-digit code from your authenticator app, or one of your recovery codes.
+            </p>
+            <form onSubmit={handleMfaVerify} className="flex flex-col gap-3">
+              <Input
+                autoFocus
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="123456"
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value)}
+                disabled={mfaLoading}
+                aria-label="Authentication code"
+              />
+              <Button type="submit" disabled={mfaLoading || mfaCode.trim().length < 6} className="w-full gap-2">
+                {mfaLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                Verify
+              </Button>
+              <button type="button" onClick={() => setMfaToken(null)} className="text-sm text-muted-foreground hover:text-foreground">
+                Back to sign in
+              </button>
+            </form>
+          </div>
+        ) : ssoOpen ? (
+          <div className="rounded-2xl border border-border bg-card p-8 shadow-panel">
+            <h1 className="text-2xl font-semibold">Sign in with SSO</h1>
+            <p className="mt-1 mb-6 text-sm text-muted-foreground">
+              Enter your work email. We&apos;ll send you to your company&apos;s identity provider.
+            </p>
+            <form onSubmit={handleSso} className="flex flex-col gap-3">
+              <Input type="email" autoFocus placeholder="you@company.com" value={ssoEmail}
+                onChange={(e) => setSsoEmail(e.target.value)} required disabled={ssoLoading} />
+              <Button type="submit" disabled={ssoLoading} className="w-full gap-2">
+                {ssoLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                Continue
+              </Button>
+              <button type="button" onClick={() => setSsoOpen(false)} className="text-sm text-muted-foreground hover:text-foreground">
+                Back to other sign-in options
+              </button>
+            </form>
+          </div>
+        ) : (
+        <Tabs defaultValue={params.get("tab") === "register" ? "register" : "login"} className="w-full">
           {/* Tab Selection */}
           <TabsList className="mb-5 grid h-11 w-full grid-cols-2 rounded-lg bg-muted p-1">
             <TabsTrigger value="login" className="rounded-md font-semibold data-[state=active]:bg-card data-[state=active]:shadow-panel">
@@ -204,6 +309,9 @@ export default function AuthPage() {
                     text="signin_with"
                   />
                 )}
+                <Button type="button" variant="outline" className="w-full" onClick={() => setSsoOpen(true)}>
+                  Sign in with SSO
+                </Button>
               </div>
             </div>
           </TabsContent>
@@ -279,11 +387,14 @@ export default function AuthPage() {
               </div>
 
               <p className="mt-6 text-[11px] text-muted-foreground">
-                By signing up, you agree to our Terms of Service.
+                By signing up, you agree to our{" "}
+                <Link href="/terms" className="underline underline-offset-2">Terms of Service</Link> and{" "}
+                <Link href="/privacy" className="underline underline-offset-2">Privacy Policy</Link>.
               </p>
             </div>
           </TabsContent>
         </Tabs>
+        )}
 
       </div>
       </div>

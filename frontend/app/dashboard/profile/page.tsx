@@ -6,6 +6,10 @@ import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import Link from 'next/link';
+import { MfaCard } from "@/components/account/MfaCard";
+import { SessionsCard } from "@/components/account/SessionsCard";
+import { PrivacyCard } from "@/components/account/PrivacyCard";
+import { NotificationsCard } from "@/components/account/NotificationsCard";
 
 type Profile = {
   id: string;
@@ -29,6 +33,12 @@ type AssignedProject = {
 const MAX_IMAGE_SIZE = 1024 * 1024;
 
 export default function ProfilePage() {
+  const [mfaRequired, setMfaRequired] = useState(false);
+  useEffect(() => {
+    const required = new URLSearchParams(window.location.search).get("mfa") === "required";
+    setMfaRequired(required);
+    if (required) document.getElementById("security")?.scrollIntoView({ behavior: "smooth" });
+  }, []);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [organizationName, setOrganizationName] = useState('');
   const [projects, setProjects] = useState<AssignedProject[]>([]);
@@ -329,6 +339,13 @@ export default function ProfilePage() {
           </div>
         )}
       </section>
+
+      <div id="security" className="space-y-6">
+        <MfaCard highlight={mfaRequired} />
+        <NotificationsCard />
+        <SessionsCard />
+        {profile?.email && <PrivacyCard email={profile.email} />}
+      </div>
     </div>
   );
 }

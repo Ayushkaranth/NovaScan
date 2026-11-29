@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import api from '@/lib/api';
+import api, { errorMessage } from '@/lib/api';
 import { Activity, Building2, UserPlus, ArrowRight, Shield, Briefcase, User, Loader2 } from 'lucide-react';
 
 export default function SetupOrganization() {
@@ -20,7 +20,7 @@ export default function SetupOrganization() {
       await api.post('/organizations/', createForm);
       router.push('/dashboard');
     } catch (err: any) {
-      alert(err.response?.data?.detail || 'Creation Failed');
+      alert(errorMessage(err, 'Creation failed'));
     } finally {
       setLoading(false);
     }
@@ -28,17 +28,14 @@ export default function SetupOrganization() {
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
-    const orgId = joinForm.org_id.trim();
-    const derivedToken = orgId.slice(-6);
+    const value = joinForm.org_id.trim();
+    let token = value;
     try {
-      await api.post(`/organizations/join/${orgId}`, { token: derivedToken, role: joinForm.role });
-      router.push('/dashboard');
-    } catch (err: any) {
-      alert(err.response?.data?.detail || 'Join Failed. Check the ID.');
-    } finally {
-      setLoading(false);
+      token = new URL(value).searchParams.get('token') || value;
+    } catch {
+      /* not a URL: treat the input as the token itself */
     }
+    router.push(`/invite?token=${encodeURIComponent(token)}`);
   };
 
   return (
@@ -170,82 +167,33 @@ export default function SetupOrganization() {
                   <UserPlus className="h-7 w-7 text-emerald-500" />
                 </div>
                 <h3 className="text-lg font-bold text-foreground">Join a Team</h3>
-                <p className="text-muted-foreground text-sm mt-1">Enter the Organization ID provided by your Admin.</p>
+                <p className="text-muted-foreground text-sm mt-1">
+                  Ask an admin to invite your email address. Then open the link in the invitation email, or paste it here.
+                </p>
               </div>
 
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm font-semibold text-foreground mb-1.5">
-                    Organization ID
-                  </label>
-                  <input
-                    required
-                    className="w-full px-4 py-3 bg-background border border-border rounded-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-colors text-sm font-mono"
-                    placeholder="e.g. 65d4a1b2c3d4e5f6a7b8c9d0"
-                    value={joinForm.org_id}
-                    onChange={(e) => setJoinForm({ ...joinForm, org_id: e.target.value })}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-semibold text-foreground mb-3">
-                    I am joining as:
-                  </label>
-                  <div className="grid grid-cols-3 gap-3">
-
-                    {/* Admin */}
-                    <button
-                      type="button"
-                      onClick={() => setJoinForm({ ...joinForm, role: 'admin' })}
-                      className={`p-4 rounded-xl border text-center transition-all group ${
-                        joinForm.role === 'admin'
-                          ? 'border-purple-500/60 bg-purple-500/10 ring-1 ring-purple-500/30'
-                          : 'border-border bg-muted/30 hover:border-border hover:bg-muted/50'
-                      }`}
-                    >
-                      <Shield className={`h-5 w-5 mx-auto mb-2 transition-colors ${joinForm.role === 'admin' ? 'text-purple-400' : 'text-muted-foreground group-hover:text-foreground'}`} />
-                      <span className={`text-xs font-bold block ${joinForm.role === 'admin' ? 'text-purple-400' : 'text-muted-foreground group-hover:text-foreground'}`}>Admin</span>
-                    </button>
-
-                    {/* Manager */}
-                    <button
-                      type="button"
-                      onClick={() => setJoinForm({ ...joinForm, role: 'manager' })}
-                      className={`p-4 rounded-xl border text-center transition-all group ${
-                        joinForm.role === 'manager'
-                          ? 'border-primary/60 bg-primary/10 ring-1 ring-primary/30'
-                          : 'border-border bg-muted/30 hover:border-border hover:bg-muted/50'
-                      }`}
-                    >
-                      <Briefcase className={`h-5 w-5 mx-auto mb-2 transition-colors ${joinForm.role === 'manager' ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'}`} />
-                      <span className={`text-xs font-bold block ${joinForm.role === 'manager' ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'}`}>Manager</span>
-                    </button>
-
-                    {/* Employee */}
-                    <button
-                      type="button"
-                      onClick={() => setJoinForm({ ...joinForm, role: 'employee' })}
-                      className={`p-4 rounded-xl border text-center transition-all group ${
-                        joinForm.role === 'employee'
-                          ? 'border-emerald-500/60 bg-emerald-500/10 ring-1 ring-emerald-500/30'
-                          : 'border-border bg-muted/30 hover:border-border hover:bg-muted/50'
-                      }`}
-                    >
-                      <User className={`h-5 w-5 mx-auto mb-2 transition-colors ${joinForm.role === 'employee' ? 'text-emerald-500' : 'text-muted-foreground group-hover:text-foreground'}`} />
-                      <span className={`text-xs font-bold block ${joinForm.role === 'employee' ? 'text-emerald-500' : 'text-muted-foreground group-hover:text-foreground'}`}>Employee</span>
-                    </button>
-
-                  </div>
-                </div>
+              <div>
+                <label htmlFor="invite-link" className="block text-sm font-semibold text-foreground mb-1.5">
+                  Invitation link
+                </label>
+                <input
+                  id="invite-link"
+                  required
+                  className="w-full px-4 py-3 bg-background border border-border rounded-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-colors text-sm font-mono"
+                  placeholder="https://.../invite?token=..."
+                  value={joinForm.org_id}
+                  onChange={(e) => setJoinForm({ ...joinForm, org_id: e.target.value })}
+                />
+                <p className="mt-2 text-xs text-muted-foreground">Your role is set by the admin who invited you.</p>
               </div>
 
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-emerald-600 text-white py-3 rounded-xl font-semibold hover:bg-emerald-700 active:scale-[0.99] transition-all flex justify-center items-center gap-2 shadow-lg shadow-emerald-900/20 disabled:opacity-60"
+                className="w-full bg-emerald-600 text-white py-3 rounded-xl font-semibold hover:bg-emerald-700 transition-all flex justify-center items-center gap-2 disabled:opacity-60"
               >
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}
-                {loading ? 'Joining...' : 'Join Workspace'}
+                Continue
               </button>
             </form>
           )}

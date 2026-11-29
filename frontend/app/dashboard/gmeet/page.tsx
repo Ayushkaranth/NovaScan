@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { ShieldCheck, Video, FileText, CheckCircle2, Ticket, AlertTriangle, Sparkles, Lock } from "lucide-react";
 
-import { API_BASE_URL } from "@/lib/api";
+import api from "@/lib/api";
 
 export default function GMeetDashboardPage() {
   const [meetingTitle, setMeetingTitle] = useState("Google Meet Sprint Sync");
@@ -34,10 +34,7 @@ export default function GMeetDashboardPage() {
     setResult(null);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/gmeet/transcript`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const response = await api.post(`/gmeet/transcript`, {
           title: meetingTitle,
           transcript: transcriptText,
           jira_url: jiraUrl || undefined,
@@ -45,11 +42,9 @@ export default function GMeetDashboardPage() {
           jira_token: jiraToken || undefined,
           notion_token: notionToken || undefined,
           notion_database_id: notionDbId || undefined
-        })
       });
 
-      const data = await response.json();
-      setResult(data);
+      setResult(response.data);
     } catch (err) {
       console.error("Failed to analyze Google Meet transcript", err);
     } finally {

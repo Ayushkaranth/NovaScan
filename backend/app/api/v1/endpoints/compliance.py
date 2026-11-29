@@ -5,6 +5,7 @@ from typing import Literal, Optional
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query
+from app.services import audit
 from fastapi.responses import Response
 
 from app.api.v1.endpoints.auth import get_current_user
@@ -81,6 +82,9 @@ async def compliance_export(
     slug = re.sub(r"[^a-z0-9]+", "-", org_name.lower()).strip("-") or "org"
     filename = f"novascan-evidence-{slug}-{datetime.utcnow():%Y%m%d}.{format}"
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    await audit.record(get_database(), org_id=current_user.current_org_id, action="compliance.exported",
+                       actor=current_user, metadata={"format": format, "rows": len(rows), "period": period,
+                                                     "project_id": project_id})
     if format == "csv":
         return Response(compliance.render_csv(rows), media_type="text/csv; charset=utf-8", headers=headers)
     try:

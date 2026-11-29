@@ -35,6 +35,23 @@ def _match_value(value: Any, cond: Any) -> bool:
             elif op == "$gte":
                 if value is _MISSING or value is None or value < arg:
                     return False
+            elif op == "$gt":
+                if value is _MISSING or value is None or not value > arg:
+                    return False
+            elif op == "$lt":
+                if value is _MISSING or value is None or not value < arg:
+                    return False
+            elif op == "$lte":
+                if value is _MISSING or value is None or not value <= arg:
+                    return False
+            elif op == "$ne":
+                vals = value if isinstance(value, list) else [value]
+                if (arg in vals) if value is not _MISSING else arg is None:
+                    return False
+            elif op == "$nin":
+                vals = value if isinstance(value, list) else [value]
+                if any(v in arg for v in vals if v is not _MISSING):
+                    return False
             elif op == "$regex":
                 flags = re.I if "i" in cond.get("$options", "") else 0
                 if value is _MISSING or not re.search(arg, str(value), flags):
@@ -46,6 +63,8 @@ def _match_value(value: Any, cond: Any) -> bool:
         return True
     if isinstance(value, list) and not isinstance(cond, list):
         return cond in value
+    if cond is None:
+        return value is _MISSING or value is None
     return value is not _MISSING and value == cond
 
 
@@ -53,6 +72,10 @@ def matches(doc: Dict, query: Dict) -> bool:
     for key, cond in (query or {}).items():
         if key == "$or":
             if not any(matches(doc, sub) for sub in cond):
+                return False
+            continue
+        if key == "$and":
+            if not all(matches(doc, sub) for sub in cond):
                 return False
             continue
         if not _match_value(_get(doc, key), cond):
@@ -87,8 +110,23 @@ class FakeCursor:
         return self
 
     def limit(self, n):
-        self.docs = self.docs[:n]
+        if n:
+            self.docs = self.docs[:n]
         return self
+
+    def skip(self, n):
+        self.docs = self.docs[n:]
+        return self
+
+    def __aiter__(self):
+        self._iter = iter(copy.deepcopy(self.docs))
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._iter)
+        except StopIteration:
+            raise StopAsyncIteration
 
     async def to_list(self, length=None):
         return copy.deepcopy(self.docs[:length] if length else self.docs)
@@ -110,6 +148,9 @@ class FakeCollection:
     async def insert_one(self, doc):
         doc = copy.deepcopy(doc)
         doc.setdefault("_id", ObjectId())
+        if any(d.get("_id") == doc["_id"] for d in self.docs):
+            from pymongo.errors import DuplicateKeyError
+            raise DuplicateKeyError(f"duplicate _id {doc['_id']}")
         self.docs.append(doc)
         return _Result(inserted_id=doc["_id"])
 
@@ -125,6 +166,23 @@ class FakeCollection:
             _set(doc, key, (current if isinstance(current, list) else []) + [copy.deepcopy(value)])
         for key in (update.get("$unset") or {}):
             doc.pop(key, None)
+        for key, value in (update.get("$inc") or {}).items():
+            current = _get(doc, key)
+            _set(doc, key, (0 if current is _MISSING else current) + value)
+        for key, value in (update.get("$addToSet") or {}).items():
+            current = _get(doc, key)
+            current = current if isinstance(current, list) else []
+            items = value["$each"] if isinstance(value, dict) and "$each" in value else [value]
+            for item in items:
+                if item not in current:
+                    current = current + [copy.deepcopy(item)]
+            _set(doc, key, current)
+        for key, cond in (update.get("$pull") or {}).items():
+            current = _get(doc, key)
+            if isinstance(current, list):
+                _set(doc, key, [v for v in current if not _match_value(v, cond)])
+        for key, value in (update.get("$setOnInsert") or {}).items():
+            pass
 
     async def update_one(self, query, update, upsert=False):
         for doc in self.docs:
@@ -134,15 +192,57 @@ class FakeCollection:
         if upsert:
             doc = {k: v for k, v in query.items() if not isinstance(v, dict)}
             self._apply(doc, update)
+            for key, value in (update.get("$setOnInsert") or {}).items():
+                _set(doc, key, copy.deepcopy(value))
             await self.insert_one(doc)
         return _Result()
 
-    async def find_one_and_update(self, query, update, return_document=False):
+    async def update_many(self, query, update, upsert=False):
+        count = 0
         for doc in self.docs:
             if matches(doc, query):
                 self._apply(doc, update)
-                return copy.deepcopy(doc)
+                count += 1
+        return _Result(matched=count)
+
+    async def find_one_and_update(self, query, update, return_document=False, sort=None, upsert=False):
+        candidates = [d for d in self.docs if matches(d, query)]
+        if sort:
+            FakeCursor(candidates).sort(sort)
+        if candidates:
+            doc = candidates[0]
+            before = copy.deepcopy(doc)
+            self._apply(doc, update)
+            return copy.deepcopy(doc) if return_document else before
+        if upsert:
+            doc = {k: v for k, v in query.items() if not isinstance(v, dict) and not k.startswith("$")}
+            self._apply(doc, update)
+            for key, value in (update.get("$setOnInsert") or {}).items():
+                _set(doc, key, copy.deepcopy(value))
+            await self.insert_one(doc)
+            return copy.deepcopy(doc) if return_document else None
         return None
+
+    async def delete_many(self, query):
+        before = len(self.docs)
+        self.docs = [d for d in self.docs if not matches(d, query)]
+        return _Result(matched=before - len(self.docs))
+
+    async def create_index(self, *args, **kwargs):
+        return "idx"
+
+    async def distinct(self, key, query=None):
+        out = []
+        for d in self.docs:
+            if matches(d, query or {}):
+                v = _get(d, key)
+                for item in (v if isinstance(v, list) else [v]):
+                    if item is not _MISSING and item not in out:
+                        out.append(item)
+        return out
+
+    def aggregate(self, pipeline):
+        raise NotImplementedError("aggregate")
 
     async def count_documents(self, query):
         return len([d for d in self.docs if matches(d, query)])
@@ -164,6 +264,12 @@ class FakeDB:
 
     def get_collection(self, name):
         return self[name]
+
+    async def list_collection_names(self):
+        return list(self.collections)
+
+    async def command(self, *args, **kwargs):
+        return {"ok": 1}
 
 
 Handler = Callable[[httpx.Request], Optional[httpx.Response]]

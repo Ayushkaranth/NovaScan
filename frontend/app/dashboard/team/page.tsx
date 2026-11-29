@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Users,
   Search,
@@ -62,15 +62,17 @@ import {
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 
-import api from "@/lib/api";
+import api, { errorMessage } from "@/lib/api";
+import PendingInvites, { copyInviteLink, type PendingInvitesHandle } from "@/components/team/PendingInvites";
 
 export default function TeamPage() {
   const { toast } = useToast();
   const [members, setMembers] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const invitesRef = useRef<PendingInvitesHandle>(null);
   const [currentUserRole, setCurrentUserRole] = useState<string>("Admin"); // Get from auth context
-  
+
   // Filters State
   const [searchQuery, setSearchQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<string>("all");
@@ -106,10 +108,10 @@ export default function TeamPage() {
   // Predefined roles for the organization
   const allRoles = [
     "Admin",
-    "Manager", 
+    "Manager",
     "HR",
     "Employee",
-   
+    "Viewer",
   ];
 
   useEffect(() => {
@@ -137,7 +139,7 @@ export default function TeamPage() {
       const res = await api.get("/organizations/members/list");
       console.log("Members API response:", res.data); // Debug log
       setMembers(res.data.members || []);
-      
+
       // If no members, show a helpful message
       if (!res.data.members || res.data.members.length === 0) {
         console.log("No members found in the response");
@@ -171,7 +173,7 @@ export default function TeamPage() {
       (member.email || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
       (member._id || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
       (member.employee_id || "").toLowerCase().includes(searchQuery.toLowerCase());
-    
+
     const matchesRole = roleFilter === "all" || (member.role || "").toLowerCase() === roleFilter.toLowerCase();
     const matchesProject = projectFilter === "all" || (member.projects || []).some((project: any) => project.name === projectFilter);
 
@@ -233,24 +235,31 @@ export default function TeamPage() {
     }
 
     try {
-      await api.post("/organizations/members", {
+      const res = await api.post("/organizations/invites", {
         email: addMemberForm.email,
         name: addMemberForm.name,
         role: addMemberForm.role.toLowerCase(),
         project_id: addMemberForm.project || undefined
       });
-      
-      toast({
-        title: "Success",
-        description: `${addMemberForm.name} has been added to the team`
-      });
+
+      if (res.data.email_sent) {
+        toast({ title: "Invitation sent", description: `${addMemberForm.email} will join when they accept the email.` });
+      } else {
+        const copied = await copyInviteLink(res.data.accept_url);
+        toast({
+          title: copied ? "Invitation link copied" : "Invitation created",
+          description: copied
+            ? "Email isn't configured, so share the copied link with them yourself."
+            : res.data.accept_url,
+        });
+      }
       setAddMemberDialogOpen(false);
-      fetchMembers(); // Refresh the list
+      invitesRef.current?.reload();
     } catch (err: any) {
-      console.error("Failed to add member:", err);
+      console.error("Failed to invite member:", err);
       toast({
-        title: "Error",
-        description: err.response?.data?.detail || "Failed to add member",
+        title: "Couldn't send invitation",
+        description: errorMessage(err, "Failed to invite member"),
         variant: "destructive"
       });
     }
@@ -258,7 +267,7 @@ export default function TeamPage() {
 
   const confirmEditMember = async () => {
     try {
-      await api.put(`/organizations/members/${selectedMember._id}`, editForm);
+      await api.put(`/organizations/members/${selectedMember._id}`, { name: editForm.name, role: editForm.role.toLowerCase() });
       toast({
         title: "Success",
         description: "Member updated successfully"
@@ -269,7 +278,7 @@ export default function TeamPage() {
       console.error("Failed to update member:", err);
       toast({
         title: "Error",
-        description: "Failed to update member",
+        description: errorMessage(err, "Failed to update member"),
         variant: "destructive"
       });
     }
@@ -288,7 +297,7 @@ export default function TeamPage() {
       console.error("Failed to remove member:", err);
       toast({
         title: "Error",
-        description: "Failed to remove member",
+        description: errorMessage(err, "Failed to remove member"),
         variant: "destructive"
       });
     }
@@ -491,8 +500,8 @@ export default function TeamPage() {
           <TableBody>
             {paginatedMembers.length > 0 ? (
               paginatedMembers.map((member, index) => (
-                <TableRow 
-                  key={member._id} 
+                <TableRow
+                  key={member._id}
                   className="group hover:bg-muted/30 transition-colors"
                 >
                   {/* Employee ID */}
@@ -535,7 +544,7 @@ export default function TeamPage() {
 
                   {/* Role */}
                   <TableCell>
-                    <div 
+                    <div
                       className={`inline-flex items-center justify-center px-3 py-1 rounded-md text-xs font-medium border ${getRoleBadgeStyle(member.role).bg} ${getRoleBadgeStyle(member.role).text} ${getRoleBadgeStyle(member.role).border}`}
                     >
                       {(member.role || "Member").replace(/^./, (value: string) => value.toUpperCase())}
@@ -558,9 +567,9 @@ export default function TeamPage() {
                       <DropdownMenuContent align="end" className="w-48">
                         <DropdownMenuLabel>Actions</DropdownMenuLabel>
                         <DropdownMenuSeparator />
-                        
+
                         {/* View Profile - Available to all roles */}
-                        <DropdownMenuItem 
+                        <DropdownMenuItem
                           className="cursor-pointer"
                           onClick={() => handleViewMember(member)}
                         >
@@ -570,7 +579,7 @@ export default function TeamPage() {
 
                         {/* Edit Details - Only for Admin and HR */}
                         {canEdit() && (
-                          <DropdownMenuItem 
+                          <DropdownMenuItem
                             className="cursor-pointer"
                             onClick={() => handleEditMember(member)}
                           >
@@ -591,7 +600,7 @@ export default function TeamPage() {
                         {canDelete() && canDeleteMember(member) && (
                           <>
                             <DropdownMenuSeparator />
-                            <DropdownMenuItem 
+                            <DropdownMenuItem
                               className="text-destructive focus:text-destructive cursor-pointer"
                               onClick={() => handleDeleteMember(member)}
                             >
@@ -619,7 +628,7 @@ export default function TeamPage() {
           </TableBody>
         </Table>
       </div>
-      
+
       {/* Pagination Controls */}
       {filteredMembers.length > 0 && (
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4 px-2">
@@ -663,7 +672,7 @@ export default function TeamPage() {
             >
               <ChevronLeft className="w-4 h-4" />
             </Button>
-            
+
             <div className="flex items-center gap-1 text-sm">
               <span className="font-medium">{currentPage}</span>
               <span className="text-muted-foreground">of</span>
@@ -692,6 +701,8 @@ export default function TeamPage() {
         </div>
       )}
 
+      {canEdit() && <PendingInvites ref={invitesRef} />}
+
       {/* View Member Dialog */}
       <Dialog open={viewDialogOpen} onOpenChange={setViewDialogOpen}>
         <DialogContent className="sm:max-w-[500px]">
@@ -715,7 +726,7 @@ export default function TeamPage() {
                   <p className="text-sm text-muted-foreground">{selectedMember.email}</p>
                 </div>
               </div>
-              
+
               <div className="grid gap-4">
                 <div className="grid grid-cols-3 gap-4">
                   <div className="col-span-1 text-sm font-medium text-muted-foreground">
@@ -725,20 +736,20 @@ export default function TeamPage() {
                     {selectedMember.employee_id || `#${selectedMember._id?.slice(-6).toUpperCase()}`}
                   </div>
                 </div>
-                
+
                 <div className="grid grid-cols-3 gap-4">
                   <div className="col-span-1 text-sm font-medium text-muted-foreground">
                     Role
                   </div>
                   <div className="col-span-2">
-                    <div 
+                    <div
                       className={`inline-flex items-center justify-center px-3 py-1 rounded-md text-xs font-medium border ${getRoleBadgeStyle(selectedMember.role).bg} ${getRoleBadgeStyle(selectedMember.role).text} ${getRoleBadgeStyle(selectedMember.role).border}`}
                     >
                       {(selectedMember.role || "Member").replace(/^./, (value: string) => value.toUpperCase())}
                     </div>
                   </div>
                 </div>
-                
+
                 <div className="grid grid-cols-3 gap-4">
                   <div className="col-span-1 text-sm font-medium text-muted-foreground">
                     Projects
@@ -776,7 +787,7 @@ export default function TeamPage() {
                 placeholder="Full name"
               />
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="edit-email">Email</Label>
               <Input
@@ -787,7 +798,7 @@ export default function TeamPage() {
                 placeholder="email@example.com"
               />
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="edit-role">Role</Label>
               <Select
@@ -806,7 +817,7 @@ export default function TeamPage() {
                 </SelectContent>
               </Select>
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="edit-project">Project</Label>
               <Select
@@ -881,7 +892,7 @@ export default function TeamPage() {
       <Dialog open={addMemberDialogOpen} onOpenChange={setAddMemberDialogOpen}>
         <DialogContent className="sm:max-w-[500px]">
           <DialogHeader>
-            <DialogTitle>Add New Member</DialogTitle>
+            <DialogTitle>Invite a member</DialogTitle>
             <DialogDescription>
               Invite a new team member to your organization
             </DialogDescription>
@@ -898,7 +909,7 @@ export default function TeamPage() {
                 placeholder="John Doe"
               />
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="add-email">
                 Email <span className="text-destructive">*</span>
@@ -911,7 +922,7 @@ export default function TeamPage() {
                 placeholder="john.doe@example.com"
               />
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="add-role">Role</Label>
               <Select
@@ -930,7 +941,7 @@ export default function TeamPage() {
                 </SelectContent>
               </Select>
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="add-project">Project (Optional)</Label>
               <Select

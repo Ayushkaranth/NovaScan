@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from app.core.database import get_database
 from app.models.user import User
 from app.api.v1.endpoints.auth import get_current_user
@@ -96,7 +96,7 @@ async def get_precision_metrics(
 async def submit_feedback(
     scan_id: str,
     body: FeedbackRequest,
-    background_tasks: BackgroundTasks,
+    request: Request,
     current_user: User = Depends(get_current_user),
 ):
     if not current_user.current_org_id:
@@ -107,9 +107,13 @@ async def submit_feedback(
     )
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found")
-    # Keep the GitHub check in sync (a false positive unblocks the merge).
-    from app.api.v1.endpoints.webhooks import sync_check_after_feedback
-    background_tasks.add_task(sync_check_after_feedback, scan)
+    # Keep the GitHub check / GitLab status in sync (a false positive unblocks the merge).
+    from app.services.jobs import enqueue
+    from app.services import audit
+    await enqueue("feedback.sync_check", {"scan_id": str(scan["_id"])}, org_id=str(current_user.current_org_id))
+    await audit.record(get_database(), org_id=current_user.current_org_id, action="scan.feedback",
+                       actor=current_user, request=request, target_type="scan", target_id=str(scan["_id"]),
+                       metadata={"verdict": body.verdict, "source": "dashboard", "pr_url": scan.get("pr_url")})
     return {"status": "ok", "feedback": {**scan["feedback"], "at": scan["feedback"]["at"].isoformat()}}
 
 

@@ -10,8 +10,11 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-ARG NEXT_PUBLIC_API_URL
-ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+# NEXT_PUBLIC_API_URL=/api/v1 makes the browser call the API on the same site.
+# BACKEND_URL (optional) bakes a /api/v1 proxy into the build when no ingress routes /api.
+ARG NEXT_PUBLIC_API_URL=/api/v1
+ARG BACKEND_URL=
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}     BACKEND_URL=${BACKEND_URL}
 
 RUN npm run build
 

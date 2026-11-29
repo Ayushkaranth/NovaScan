@@ -7,6 +7,8 @@ from typing import Optional
 import httpx
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from app.services import audit
+from app.services.jobs import enqueue
 from pydantic import BaseModel, Field
 
 from app.api.v1.endpoints.auth import get_current_user
@@ -16,6 +18,7 @@ from app.models.user import User
 from app.services.integration import gitlab as gl
 from app.services.integration.oauth_token_manager import oauth_token_manager
 from app.services.pipeline.pr_analysis import PRInput, run_pr_analysis
+from app.services import policy_sources
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -109,6 +112,9 @@ async def gitlab_status(project_id: str, current_user: User = Depends(get_curren
 async def disconnect_gitlab(project_id: str, current_user: User = Depends(get_current_user)):
     project = await _managed_project(project_id, current_user)
     await oauth_token_manager.delete_connection(str(project["organization_id"]), str(project["_id"]), "gitlab")
+    await audit.record(get_database(), org_id=str(project["organization_id"]), action="integration.disconnected",
+                       actor=current_user, target_type="project", target_id=str(project["_id"]),
+                       metadata={"provider": "gitlab"})
     return {"status": "disconnected"}
 
 
@@ -140,8 +146,13 @@ async def gitlab_webhook(project_id: str, request: Request, background_tasks: Ba
         return await record_gitlab_merge(conn, payload)
     # "update" also fires for title/label edits; only re-analyze when commits changed.
     if action in ("open", "reopen") or (action == "update" and attrs.get("oldrev")):
-        background_tasks.add_task(_run_logged, process_merge_request, conn, payload)
-        return {"status": "accepted"}
+        job_id = await enqueue(
+            "gitlab.merge_request", {"project_id": str(project_id), "event": payload},
+            org_id=str(conn.get("org_id") or "") or None,
+            idempotency_key=request.headers.get("X-Gitlab-Event-UUID"),
+            description=f"{(payload.get('project') or {}).get('path_with_namespace')}!{attrs.get('iid')}",
+        )
+        return {"status": "accepted", "job_id": job_id}
     return {"status": "ignored"}
 
 
@@ -171,12 +182,13 @@ async def process_merge_request(conn: dict, payload: dict) -> dict:
             author=user.get("username") or "", author_identities=[user.get("username"), user.get("name"), user.get("email")],
             branch=attrs.get("source_branch") or "",
         )
-        risk = await run_pr_analysis(pr_input, diff_text, creds, api.commit_fetcher())
+        repo_text, repo_file = await policy_sources.gitlab_policy_file(api, head_sha)
+        policy = await policy_sources.build_policy(org_id, project_id, repo_text, repo_file)
+        risk = await run_pr_analysis(pr_input, diff_text, creds, api.commit_fetcher(), policy=policy)
         scan_id = await save_scan_to_db(org_id, path, iid, risk, attrs.get("url"), pr_title=pr_input.title,
                                         pr_author=pr_input.author, project_id=project_id, head_sha=head_sha, provider="gitlab")
-        if head_sha and creds.get("merge_gate_enabled", True):
-            await publish_gitlab_review(api, {**risk, "summary": risk.get("reason")}, iid, head_sha,
-                                        creds.get("merge_block_threshold") or settings.DEFAULT_MERGE_BLOCK_THRESHOLD, scan_id)
+        if head_sha and policy.merge_gate_enabled:
+            await publish_gitlab_review(api, {**risk, "summary": risk.get("reason")}, iid, head_sha, policy.threshold, scan_id)
     deliveries = await dispatch_notifications(creds, risk, {
         "summary": f"MR !{iid} in {path}", "title": pr_input.title, "url": attrs.get("url"), "repo": path,
         "pr_id": iid, "author": pr_input.author, "scan_id": str(scan_id) if scan_id else None,

@@ -1,10 +1,13 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Header, Body
+from fastapi import APIRouter, HTTPException, Depends
 from typing import Dict, Any, Optional
 from pydantic import BaseModel
 from app.services.intelligence.meeting_analyzer import analyze_meeting_transcript
 from app.services.delivery.notion_bot import notion_bot
 from app.services.delivery.jira_service import create_jira_issue
 from app.core.crypto import decrypt_key
+from app.core import ratelimit
+from app.api.v1.endpoints.auth import get_current_user
+from app.models.user import User
 
 router = APIRouter()
 
@@ -21,11 +24,13 @@ class GMeetTranscriptPayload(BaseModel):
     jira_project_key: Optional[str] = "KAN"
 
 @router.post("/transcript")
-async def process_gmeet_transcript(payload: GMeetTranscriptPayload):
+async def process_gmeet_transcript(payload: GMeetTranscriptPayload, current_user: User = Depends(get_current_user)):
     """
-    Ingests a Google Meet transcript payload (from free third-party extensions, webhooks, or UI upload).
+    Ingests a Google Meet transcript payload (UI upload or an authenticated client).
     Processes analysis in-memory for Zero Data Retention (ZDR) compliance.
     """
+    # Each call runs the LLM; cap it per user to protect the shared key.
+    await ratelimit.enforce(f"gmeet:{current_user.id}", 30, 3600, "Meeting analysis limit reached. Try again later.")
     try:
         # Decrypt keys if encrypted
         clean_llm_key = decrypt_key(payload.byok_api_key) if payload.byok_api_key else None

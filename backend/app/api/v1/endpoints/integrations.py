@@ -6,6 +6,9 @@ from app.api.v1.endpoints.auth import get_current_user
 from bson import ObjectId
 from datetime import datetime
 import httpx
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -45,7 +48,7 @@ async def verify_credentials(platform: str, creds: dict) -> bool:
                 return resp.status_code == 200
 
         except Exception as e:
-            print(f"Verification Failed for {platform}: {e}")
+            logger.warning(f"Verification Failed for {platform}: {e}")
             return False
     return False
 

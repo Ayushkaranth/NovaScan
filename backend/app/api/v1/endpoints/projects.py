@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Body
+from app.services import audit
 from typing import List, Optional
 from bson import ObjectId
 from datetime import datetime
@@ -185,6 +186,8 @@ async def update_project(
         update_data["employee_ids"] = employee_ids
 
     await db["projects"].update_one({"_id": project["_id"]}, {"$set": update_data})
+    await audit.record(db, org_id=current_user.current_org_id, action="project.updated", actor=current_user,
+                       target_type="project", target_id=str(project["_id"]), metadata={"fields": sorted(update_data)})
     return {"status": "success", "message": "Project settings updated", "project_id": str(project["_id"])}
 
 # 3. DELETE PROJECT
@@ -215,6 +218,8 @@ async def delete_project(
 
     from app.services.integration.oauth_token_manager import oauth_token_manager
     await oauth_token_manager.delete_project_connections(current_user.current_org_id, project_id)
+    await audit.record(db, org_id=current_user.current_org_id, action="project.deleted", actor=current_user,
+                       target_type="project", target_id=project_id, metadata={"name": project.get("name")})
 
     return {"status": "success", "message": "Project deleted"}
 
@@ -276,5 +281,9 @@ async def update_project_settings(
         query,
         {"$set": set_fields}
     )
+    await audit.record(db, org_id=current_user.current_org_id, action="project.settings_changed", actor=current_user,
+                       target_type="project", target_id=project_id,
+                       metadata={"changes": {k: v for k, v in update_data.items()},
+                                 "previous": {k: (project.get("settings") or {}).get(k) for k in update_data}})
 
     return {"status": "success", "message": "Project settings updated"}

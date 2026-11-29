@@ -2,6 +2,9 @@ from app.core.database import get_database
 from app.workers.tasks import process_event_intelligence # <--- The Brain Connection
 from bson import ObjectId
 from datetime import datetime
+import logging
+
+logger = logging.getLogger(__name__)
 
 async def process_jira_event(raw_event_id: str, payload: dict):
     db = get_database()
@@ -70,7 +73,7 @@ async def process_jira_event(raw_event_id: str, payload: dict):
             standard_event["_id"] = str(ObjectId())
             await db["events"].insert_one(standard_event)
             
-            print(f"✅ Parsed Jira Event: {standard_event['summary']}")
+            logger.info(f"Parsed Jira Event: {standard_event['summary']}")
             
             # --- CRITICAL: Call the AI Worker ---
             await process_event_intelligence(standard_event["_id"])
@@ -81,7 +84,7 @@ async def process_jira_event(raw_event_id: str, payload: dict):
             )
 
     except Exception as e:
-        print(f"❌ Error parsing Jira event: {e}")
+        logger.warning(f"Error parsing Jira event: {e}")
         await db["raw_events"].update_one(
             {"_id": ObjectId(raw_event_id)},
             {"$set": {"status": "error", "error": str(e)}}

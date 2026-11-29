@@ -1,4 +1,6 @@
 from fastapi import APIRouter, Request, BackgroundTasks, HTTPException
+from app.services import audit
+from app.services.jobs import enqueue
 import time
 import json
 import os
@@ -19,6 +21,7 @@ from app.services.delivery.email_service import send_manager_to_employee_alert
 from app.core.config import settings
 from app.core.crypto import decrypt_key
 from app.services.integration.oauth_token_manager import oauth_token_manager
+from app.services import policy_sources
 from app.services.integration.github_app import github_app_configured
 from app.services.integration import github_checks
 from app.services.feedback import record_feedback, scan_id_query
@@ -150,10 +153,14 @@ async def save_scan_to_db(org_id, repo, pr_id, risk_data, pr_url, pr_title="Unti
             "changed_files": risk_data.get("changed_files") or [],
             "ai_coverage": risk_data.get("ai_coverage"),
             "calibration": risk_data.get("calibration"),
+            "policy": risk_data.get("policy"),
             "provider": provider,
         }
         result = await collection.insert_one(scan_record)
         logger.info("Scan saved: %s by %s", pr_title, pr_author)
+        if (risk_data.get("risk_score") or 0) >= 7:
+            await enqueue("notifications.high_risk", {"scan_id": str(result.inserted_id)}, org_id=str(org_id),
+                          idempotency_key=str(result.inserted_id))
         return result.inserted_id
     except Exception as e:
         logger.error(f"❌ DB Save Error: {e}")
@@ -210,7 +217,12 @@ async def _github_analysis(org_id: str, project_id: Optional[str], repo_name: st
     pr_input = _github_pr_input(org_id, project_id, repo_name, pr)
     async with httpx.AsyncClient(timeout=20.0) as client:
         fetcher = github_commit_fetcher(creds["github_token"], repo_name, client) if creds.get("github_token") else None
-        return await analyze_pull_request(diff_text, pr_input.title, pr_input.body, org_id, pr_input, creds, fetcher)
+        repo_text, repo_file = (None, None)
+        if creds.get("github_token"):
+            repo_text, repo_file = await policy_sources.github_policy_file(
+                client, creds["github_token"], repo_name, (pr.get("head") or {}).get("sha"))
+        policy = await policy_sources.build_policy(org_id, project_id, repo_text, repo_file)
+        return await run_pr_analysis(pr_input, diff_text, creds, fetcher, policy=policy)
 
 
 # Register the static GitHub App route before the legacy /github/{org_id}
@@ -253,12 +265,17 @@ async def handle_github_app_webhook(request: Request, background_tasks: Backgrou
             if event_type == "check_run":
                 return await _process_check_run_action(str(connection["org_id"]), connection, payload)
             if payload.get("action") in ("opened", "synchronize", "reopened"):
-                # Analysis can take longer than GitHub's 10 s webhook timeout: reply now, work in the background.
-                background_tasks.add_task(
-                    _run_logged, _process_github_app_event,
-                    str(connection["org_id"]), str(connection["project_id"]), payload, connection,
+                # Analysis can take longer than GitHub's 10 s webhook timeout: queue it durably
+                # (retried on failure, deduplicated by GitHub's delivery id) and reply now.
+                job_id = await enqueue(
+                    "github.pull_request",
+                    {"org_id": str(connection["org_id"]), "project_id": str(connection["project_id"]),
+                     "connection_id": str(connection["_id"]), "event": payload},
+                    org_id=str(connection["org_id"]),
+                    idempotency_key=request.headers.get("X-GitHub-Delivery"),
+                    description=f"{repo_name}#{(payload.get('pull_request') or {}).get('number')}",
                 )
-                return {"status": "accepted"}
+                return {"status": "accepted", "job_id": job_id}
             return await _process_github_app_event(
                 str(connection["org_id"]), str(connection["project_id"]), payload, connection
             )
@@ -314,8 +331,12 @@ async def handle_github_webhook(org_id: str, request: Request, background_tasks:
 
     event_type = request.headers.get("X-GitHub-Event")
     if event_type == "pull_request" and payload.get("action") in ["opened", "synchronize", "reopened"]:
-        background_tasks.add_task(_run_logged, _process_legacy_pull_request, org_id, project_id, payload)
-        return {"status": "accepted"}
+        job_id = await enqueue(
+            "github.legacy_pull_request", {"org_id": org_id, "project_id": project_id, "event": payload},
+            org_id=org_id, idempotency_key=request.headers.get("X-GitHub-Delivery"),
+            description=f"{(payload.get('repository') or {}).get('full_name')}#{(payload.get('pull_request') or {}).get('number')}",
+        )
+        return {"status": "accepted", "job_id": job_id}
     return {"status": "ignored"}
 
 
@@ -370,15 +391,18 @@ async def _process_github_app_event(org_id: str, project_id: str, payload: dict,
     scan_id = await save_scan_to_db(org_id, repo_name, pr["number"], risk, pr.get("html_url"), pr_title=pr.get("title", "Untitled"), pr_author=author, project_id=project_id, head_sha=head_sha)
 
     # Post the verdict as a GitHub check so it can gate merges.
-    if connection and head_sha and creds.get("merge_gate_enabled", True):
+    policy = risk.get("policy") or {}
+    threshold = int(policy.get("threshold") or creds["merge_block_threshold"])
+    gate_on = policy.get("merge_gate_enabled", creds.get("merge_gate_enabled", True))
+    if connection and head_sha and gate_on:
         check_payload = github_checks.build_check_payload(
-            risk, head_sha=head_sha, threshold=creds["merge_block_threshold"], scan_id=str(scan_id) if scan_id else None,
+            risk, head_sha=head_sha, threshold=threshold, scan_id=str(scan_id) if scan_id else None,
         )
         check = await github_checks.publish_check_run(
             connection["installation_id"], connection["repository_id"], repo_name, check_payload,
         )
         if check and scan_id:
-            await get_database()["scans"].update_one({"_id": scan_id}, {"$set": {"check_run": {**check, "threshold": creds["merge_block_threshold"]}}})
+            await get_database()["scans"].update_one({"_id": scan_id}, {"$set": {"check_run": {**check, "threshold": threshold}}})
 
     deliveries = await dispatch_notifications(creds, risk, {
         "summary": f"PR #{pr['number']} in {repo_name}", "title": pr.get("title", "Untitled"),
@@ -462,6 +486,14 @@ async def _republish_check(scan: dict, connection: dict, repo_full_name: str, ch
 
 async def sync_check_after_feedback(scan: dict) -> None:
     """Called when feedback arrives from the dashboard or Slack rather than GitHub."""
+    provider = (scan.get("check_run") or {}).get("provider") if scan else None
+    if provider in ("bitbucket", "azure_devops"):
+        from app.api.v1.endpoints import azure_devops, bitbucket
+        try:
+            await (bitbucket if provider == "bitbucket" else azure_devops).sync_after_feedback(scan)
+        except Exception:
+            logger.exception("Could not update the %s status after feedback", provider)
+        return
     if scan and (scan.get("check_run") or {}).get("provider") == "gitlab":
         from app.api.v1.endpoints.gitlab import sync_gitlab_after_feedback
         try:
@@ -770,10 +802,13 @@ async def _handle_slack_feedback(payload: dict, action: dict, background_tasks: 
     user = payload.get("user") or {}
     actor = f"slack:{user.get('username') or user.get('name') or user.get('id')}"
     updated = await record_feedback(scan_id, verdict, actor, source="slack", org_id=scan.get("org_id"))
-    background_tasks.add_task(sync_check_after_feedback, updated)
+    await enqueue("feedback.sync_check", {"scan_id": str(updated["_id"])}, org_id=str(scan.get("org_id")))
+    await audit.record(db, org_id=scan.get("org_id"), action="scan.feedback", target_type="scan", target_id=str(updated["_id"]),
+                       actor={"actor_type": "integration", "name": actor}, metadata={"verdict": verdict, "source": "slack"})
     if payload.get("response_url"):
         label = "useful" if verdict == "useful" else "a false positive"
-        background_tasks.add_task(_slack_ephemeral, payload["response_url"], f"Thanks. Recorded this alert as {label}.")
+        await enqueue("slack.ephemeral", {"response_url": payload["response_url"],
+                                          "text": f"Thanks. Recorded this alert as {label}."})
     return {"status": "ok"}
 
 

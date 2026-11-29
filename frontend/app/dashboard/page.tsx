@@ -8,6 +8,7 @@ import api from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { RISK_LABEL, RiskEdge, RiskLevel, RiskMeter, riskLevel } from "@/components/risks/RiskMeter";
 import { EmptyState, PageHeader, Section } from "@/components/shell/PageHeader";
+import { OnboardingChecklist } from "@/components/onboarding/Checklist";
 
 type Workspace = {
   projects: any[];
@@ -136,6 +137,7 @@ export default function Dashboard() {
       </>}
     />
     {error && <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}
+    <OnboardingChecklist />
 
     <section aria-label="Summary" className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border shadow-panel lg:grid-cols-4">
       <Stat label="Pull requests reviewed" value={risks.length} detail={`${projects.length} ${projects.length === 1 ? "project" : "projects"}`} />

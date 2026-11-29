@@ -21,6 +21,16 @@ backend:
   # Extra plain env vars, e.g. GITHUB_APP_ID, GITHUB_APP_SLUG, SLACK_CLIENT_ID.
   extraEnv: {}
 
+# Background worker for PR analysis, merge-check updates, retention and digests.
+# When disabled the API pods process jobs themselves.
+worker:
+  enabled: true
+  replicas: 1
+  concurrency: 4
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
 frontend:
   image:
     # Build with: docker build --build-arg NEXT_PUBLIC_API_URL=/api/v1 ./frontend
@@ -35,6 +45,10 @@ frontend:
 
 config:
   dbName: novascan
+  environment: production
+  # Days of scan history to keep (0 = forever). Orgs can override this.
+  retentionDays: 365
+  trustedProxyHops: 1
   # Score at or above this fails the "NovaScan Risk Review" GitHub check.
   mergeBlockThreshold: 7
   scannersEnabled: true

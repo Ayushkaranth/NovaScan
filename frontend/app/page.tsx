@@ -181,9 +181,13 @@ export default function Home() {
         <div className="mx-auto flex max-w-[1200px] flex-col gap-6 px-6 text-sm text-muted-foreground md:flex-row md:items-center md:justify-between">
           <Logo textClassName="text-foreground" />
           <nav className="flex flex-wrap gap-6 font-medium" aria-label="Footer">
-            <a href="#deployment" className="hover:text-foreground">Security</a>
-            <a href="#workflow" className="hover:text-foreground">How it works</a>
+            <Link href="/docs" className="hover:text-foreground">Docs</Link>
+            <Link href="/security" className="hover:text-foreground">Security</Link>
+            <Link href="/status" className="hover:text-foreground">Status</Link>
             <Link href="/privacy" className="hover:text-foreground">Privacy</Link>
+            <Link href="/terms" className="hover:text-foreground">Terms</Link>
+            <Link href="/dpa" className="hover:text-foreground">DPA</Link>
+            <Link href="/subprocessors" className="hover:text-foreground">Subprocessors</Link>
             <Link href="/auth" className="hover:text-foreground">Log in</Link>
           </nav>
           <p>© 2026 NovaScan</p>

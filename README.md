@@ -44,6 +44,29 @@ NovaScan solves this by correlating **GitHub code diffs**, **Google Meet transcr
 
 ## 🚀 Key Features
 
+### 🏢 Platform (SaaS foundations)
+- **Accounts & access:** email invitations (7-day, single use), roles admin / HR / manager / employee / read-only viewer, protected org owner and ownership transfer, SSO with any OpenID Connect provider (Okta, Entra ID, Google Workspace…) with just-in-time provisioning and optional enforcement, TOTP two-factor with recovery codes and an org-wide requirement.
+- **Sessions:** 30-minute access tokens plus rotating refresh tokens in httpOnly cookies, refresh-token reuse detection, "sign out everywhere", instant revocation when a member is removed or a password changes.
+- **Audit log:** append-only record of sign-ins, membership, roles, SSO/MFA, API keys, settings, exports and alert overrides, with IP and request ID. Filter, page and export to CSV (`/dashboard/audit`).
+- **Public REST API:** scoped, expiring, hashed organization API keys (`/dashboard/api-keys`) for `/api/v1/public/*`: projects, scans, feedback, compliance evidence, audit log. OpenAPI at `/docs` on the API host.
+- **Data controls:** per-org retention (nightly cleanup), full org export (.zip, credentials excluded), owner-only org deletion, personal data export and account deletion.
+- **Policy as code:** `.novascan.yml` per repository (threshold, `ignore_paths`, disabled rules, `sensitive_paths`) on top of an org policy with `max_threshold` and `allow_repo_config` (`/docs/policy`).
+- **Providers:** GitHub, GitLab, **Bitbucket Cloud** and **Azure DevOps**, each with a merge-blocking status, an up-to-date PR comment and approval capture on merge.
+- **Notifications:** high-risk PR emails and a Monday digest, per-person preferences and one-click unsubscribe.
+- **Reliability:** durable MongoDB job queue (retries with backoff, dead-lettering, idempotent webhook deliveries, lease recovery, scheduled jobs) with a Deliveries page to inspect and replay; standalone worker (`python -m app.worker`).
+- **Operations:** JSON logs with request IDs, Sentry, Prometheus `/metrics`, `/health` and `/ready`, public `/status`, ~40 indexes and versioned migrations (`scripts/migrate.py`), encryption-key rotation (`scripts/rotate_encryption_key.py`), rate limits, security headers, production refusal of development secrets.
+- **Docs & trust:** `/docs` (quickstart, integrations, merge gate, policy, SSO, API, self-hosting), `/security`, `/subprocessors`, and draft `/terms` and `/dpa` templates for legal review.
+
+### ⬆️ Upgrading an existing deployment
+Set these before deploying this version. Production now refuses to start without real secrets.
+
+**Render (API):** `ENVIRONMENT=production`, new random `SECRET_KEY` and `ENCRYPTION_SECRET_KEY` (different values, 32+ chars), `ENCRYPTION_PREVIOUS_KEYS=<old encryption key>,<old SECRET_KEY>` (use `novascan_master_aes256_key` / `novascan_secret_jwt_key_2026` if they were never set), `TRUSTED_PROXY_HOPS=2`, `COOKIE_SAMESITE=lax`, `JOBS_WORKER_IN_API=true`, `RESEND_API_KEY` (invite emails). Optional: `REDIS_URL`, `SENTRY_DSN`, `METRICS_TOKEN`. After deploying run `python scripts/rotate_encryption_key.py --apply`, then clear `ENCRYPTION_PREVIOUS_KEYS`.
+
+**Vercel (frontend):** `NEXT_PUBLIC_API_URL=/api/v1` and `BACKEND_URL=https://novascan-backend.onrender.com`, then redeploy (the proxy is baked in at build time). Optional: `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_SECURITY_EMAIL`, `NEXT_PUBLIC_LEGAL_ENTITY`.
+
+**Expect:** everyone signs in again once (sessions are now server-side), and joining by organization ID is replaced by invitations. `render.yaml` and `.github/workflows/deploy.yml` describe a production + staging setup; all variables are listed in `backend/.env.example`.
+
+
 ### 🔎 Deterministic Scanners Under the AI
 - Every PR diff is scanned **in memory** before the LLM sees it: gitleaks-style **secret detection** (`app/services/scanners/secrets.py`), Semgrep-style **static rules** for Python and JS/TS (`sast.py`), and **dependency CVE checks** against OSV.dev for PyPI, npm and Go (`dependencies.py`).
 - Findings go into the prompt as ground truth and set a **minimum score**: a committed secret or critical CVE scores at least 9, whatever the model says. Static rules alone are capped at 6, so pattern matches never block a merge by themselves.

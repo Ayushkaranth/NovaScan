@@ -1,10 +1,12 @@
 from fastapi import APIRouter, HTTPException, Depends
+from app.services import audit
 from pydantic import BaseModel
 from typing import Optional
 from app.core.crypto import encrypt_key, decrypt_key
 from app.core.database import get_database
 from app.models.user import User
 from app.api.v1.endpoints.auth import get_current_user
+from app.core.permissions import can
 
 router = APIRouter()
 
@@ -21,6 +23,8 @@ async def save_byok_settings(payload: BYOKSettingsPayload, current_user: User = 
     """
     if not current_user.current_org_id:
         raise HTTPException(status_code=400, detail="Join an organization before configuring its AI provider")
+    if not can(current_user.role, "org:manage"):
+        raise HTTPException(status_code=403, detail="Only organization admins can change the AI provider")
     if payload.provider not in {"gemini", "openai", "anthropic", "ollama"}:
         raise HTTPException(status_code=422, detail="Unsupported AI provider")
     db = get_database()
@@ -38,6 +42,10 @@ async def save_byok_settings(payload: BYOKSettingsPayload, current_user: User = 
     if encrypted_key:
         settings_update["ai_settings.encrypted_api_key"] = encrypted_key
     await db["organizations"].update_one({"_id": org["_id"]}, {"$set": settings_update, **({"$unset": {"ai_settings.encrypted_api_key": ""}} if not encrypted_key else {})})
+    await audit.record(db, org_id=org_id, action="org.ai_provider_changed", actor=current_user,
+                       target_type="organization", target_id=org_id,
+                       metadata={"provider": payload.provider, "byok": bool(encrypted_key),
+                                 "zero_data_retention": payload.zero_data_retention})
     
     return {
         "status": "success",
@@ -46,7 +54,7 @@ async def save_byok_settings(payload: BYOKSettingsPayload, current_user: User = 
         "is_using_byok": bool(payload.api_key),
         "fallback_to_free_gemini": not bool(payload.api_key),
         "zero_data_retention_active": payload.zero_data_retention,
-        "encrypted_key_preview": f"{encrypted_key[:12]}..." if encrypted_key else "Using free system key"
+        "encrypted_key_preview": "Stored encrypted" if encrypted_key else "Using free system key"
     }
 
 @router.post("/test-key")

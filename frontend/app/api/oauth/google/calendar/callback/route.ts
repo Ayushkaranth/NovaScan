@@ -10,7 +10,10 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  * exchange on the backend by relaying the callback server-to-server.
  */
 export async function GET(request: NextRequest) {
-  const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL;
+  // A relative NEXT_PUBLIC_API_URL (proxy mode) needs the absolute BACKEND_URL here.
+  const publicApi = process.env.NEXT_PUBLIC_API_URL;
+  const configuredApiUrl =
+    publicApi && /^https?:\/\//.test(publicApi) ? publicApi : process.env.BACKEND_URL;
   if (!configuredApiUrl) {
     return NextResponse.json({ detail: "Backend API URL is not configured" }, { status: 503 });
   }
