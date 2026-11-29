@@ -9,6 +9,7 @@ provisioning) -> frontend /auth/sso/complete with a 60-second one-time code ->
 """
 import base64
 import hashlib
+import hmac
 import logging
 import secrets
 import time
@@ -20,7 +21,8 @@ import httpx
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError as JWTError
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.v1.endpoints.auth import get_current_user
@@ -274,17 +276,49 @@ def _frontend_error(message: str) -> RedirectResponse:
                             status_code=302)
 
 
+_AT_HASH = {"256": hashlib.sha256, "384": hashlib.sha384, "512": hashlib.sha512}
+
+
+def _signing_key(id_token: str, jwks: Dict[str, Any]):
+    header = jwt.get_unverified_header(id_token)
+    if header.get("alg") not in _ALLOWED_ALGS:
+        raise JWTError(f"Unsupported ID token algorithm {header.get('alg')}")
+    keys = jwt.PyJWKSet.from_dict(jwks)
+    kid = header.get("kid")
+    if kid:
+        for key in keys.keys:
+            if key.key_id == kid:
+                return key.key, header["alg"]
+        raise JWTError("No matching signing key")
+    if len(keys.keys) == 1:
+        return keys.keys[0].key, header["alg"]
+    raise JWTError("ID token has no key id and the provider publishes several keys")
+
+
+def _check_at_hash(claims: Dict[str, Any], access_token: Optional[str], alg: str) -> None:
+    """OIDC Core 3.1.3.6: at_hash is the left half of the access token's hash."""
+    if not access_token or "at_hash" not in claims:
+        return
+    digest = _AT_HASH.get(alg[-3:], hashlib.sha256)(access_token.encode("ascii")).digest()
+    expected = base64.urlsafe_b64encode(digest[: len(digest) // 2]).decode().rstrip("=")
+    if not hmac.compare_digest(expected, claims["at_hash"]):
+        raise JWTError("at_hash mismatch")
+
+
 async def _verify_id_token(id_token: str, sso: Dict[str, Any], doc: Dict[str, Any], nonce: str,
                            access_token: Optional[str]) -> Dict[str, Any]:
-    options = {"verify_at_hash": bool(access_token)}
-    kwargs = dict(algorithms=_ALLOWED_ALGS, audience=sso["client_id"], issuer=doc["issuer"],
-                  access_token=access_token, options=options)
+    async def decode(force: bool) -> Dict[str, Any]:
+        key, alg = _signing_key(id_token, await _jwks(doc["jwks_uri"], force=force))
+        claims = jwt.decode(id_token, key, algorithms=[alg], audience=sso["client_id"], issuer=doc["issuer"],
+                            options={"require": ["exp", "iat", "iss", "aud", "sub"]})
+        _check_at_hash(claims, access_token, alg)
+        return claims
     try:
-        claims = jwt.decode(id_token, await _jwks(doc["jwks_uri"]), **kwargs)
+        claims = await decode(force=False)
     except JWTError:
         # The IdP may have rotated its signing key since we cached the JWKS.
-        claims = jwt.decode(id_token, await _jwks(doc["jwks_uri"], force=True), **kwargs)
-    if claims.get("nonce") != nonce:
+        claims = await decode(force=True)
+    if not nonce or not hmac.compare_digest(str(claims.get("nonce") or ""), nonce):
         raise JWTError("nonce mismatch")
     return claims
 

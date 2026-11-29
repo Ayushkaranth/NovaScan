@@ -7,7 +7,7 @@ from typing import Any, Dict
 from urllib.parse import quote
 
 import httpx
-from jose import jwt
+import jwt
 
 from app.core.config import settings
 

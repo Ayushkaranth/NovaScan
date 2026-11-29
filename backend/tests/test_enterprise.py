@@ -11,7 +11,8 @@ import pytest
 from bson import ObjectId
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwk, jwt
+import jwt
+from jwt.algorithms import RSAAlgorithm
 
 from app.api.v1.endpoints import sso
 from app.core import totp
@@ -37,8 +38,7 @@ def idp(monkeypatch):
     sso.clear_caches()
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-    public = jwk.construct(key.public_key().public_bytes(serialization.Encoding.PEM,
-                                                         serialization.PublicFormat.SubjectPublicKeyInfo), "RS256").to_dict()
+    public = RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
     public.update({"kid": "k1", "use": "sig", "alg": "RS256"})
     state = {"claims": {}, "token_requests": []}
     router = HttpRouter()

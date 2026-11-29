@@ -436,12 +436,11 @@ async def logout(request: Request, response: Response):
     auth_header = request.headers.get("authorization", "")
     if not sid and auth_header.lower().startswith("bearer "):
         try:
-            from jose import jwt as _jwt
-            claims = _jwt.get_unverified_claims(auth_header[7:])
-            # Only trust the sid after checking the signature (expiry may have passed).
-            _jwt.decode(auth_header[7:], settings.SECRET_KEY, algorithms=[sessions.ALGORITHM],
-                        options={"verify_exp": False})
-            sid = claims.get("sid")
+            import jwt as _jwt
+            # Check the signature; the access token may already have expired.
+            claims = _jwt.decode(auth_header[7:], settings.SECRET_KEY, algorithms=[sessions.ALGORITHM],
+                                 options={"verify_exp": False})
+            sid = claims.get("sid") if claims.get("typ") == "access" else None
         except Exception:
             sid = None
     if sid:

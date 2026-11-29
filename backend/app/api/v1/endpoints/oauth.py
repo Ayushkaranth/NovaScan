@@ -9,7 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.services import audit
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
-from jose import jwt, JWTError
+import jwt
+from jwt import PyJWTError as JWTError
 
 from app.core.config import settings
 from app.core.database import get_database

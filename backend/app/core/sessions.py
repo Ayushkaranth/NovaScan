@@ -15,7 +15,8 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError as JWTError
 
 from app.core.config import settings
 from app.core.request_context import client_ip, user_agent

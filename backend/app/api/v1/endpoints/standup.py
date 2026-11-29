@@ -5,7 +5,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 from urllib.parse import quote, urlencode, urlparse
-from jose import jwt, JWTError
+import jwt
+from jwt import PyJWTError as JWTError
 import httpx
 import logging
 from io import BytesIO
